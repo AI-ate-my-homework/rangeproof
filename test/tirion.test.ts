@@ -55,6 +55,8 @@ test("a successful run returns usage and cost, and is not paid for twice", async
     "--prompt fix it",
     "--access workspace",
     "--prompt-permission-mode fail-on-ask",
+    "--deny-tool shell",
+    "--shell-sandbox required",
     "--format result-json",
     "--timeout 60",
     "--max-model-requests 20",
@@ -77,6 +79,7 @@ test("a wrong or unverifiable served model is refused", async (t) => {
 test("exit codes and plan limits map to outcomes", async (t) => {
   const cases: [object, string][] = [
     [{ code: 1, report: report(1) }, "incomplete"],
+    [{ code: 1, report: report(1, { exit_classification: "permission_fail" }) }, "permission-fail"],
     [{ code: 1, report: { exit_code: 1, usage: {}, model_steps: 0, error: "no home" } }, "incomplete"],
     [{ code: 75, report: { exit_code: 75, incomplete: { had_tool_successes: true } } }, "provider-unreachable"],
     [{ code: 143 }, "timeout"],

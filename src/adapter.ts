@@ -1,7 +1,8 @@
-// Puts shim/rule-tester-adapter.cjs into a throwaway copy of a target and reads back what it converted.
+// Puts our reporters and rule-tester adapter into a throwaway copy of a target and reads back what was converted.
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { TargetReport } from "./targets.ts";
 
 /** Both live in the tested copy only; a fix that contains either is refused. */
 export const ADAPTER_FOLDER = ".rp-shim";
@@ -19,21 +20,62 @@ export interface AdapterCounts {
 
 export type AdapterReading = AdapterCounts | { unknown: string };
 
-/**
- * Copies the shim into `tree`, removes any old counts, and returns the environment for the test run.
- * Whatever the package had under these names is removed, never written through.
- */
-export function prepareAdapter(tree: string): Record<string, string> {
-  const root = realpathSync(tree);
-  const folder = join(root, ADAPTER_FOLDER);
+const copyShim = (folder: string, file: string): string => {
+  copyFileSync(join(SHIM_DIR, file), join(folder, file));
+  return join(folder, file);
+};
+
+/** Copies the adapter into `folder`, removes any old counts, and returns the environment that loads it. */
+function loadAdapter(root: string, folder: string): Record<string, string> {
   const counts = join(root, COUNTS_FILE);
-  for (const path of [folder, counts, `${counts}.lock`, `${counts}.tmp`]) rmSync(path, { recursive: true, force: true });
-  mkdirSync(folder);
-  for (const file of SHIM_FILES) copyFileSync(join(SHIM_DIR, file), join(folder, file));
+  for (const path of [counts, `${counts}.lock`, `${counts}.tmp`]) rmSync(path, { recursive: true, force: true });
+  for (const file of SHIM_FILES) copyShim(folder, file);
   return {
     NODE_OPTIONS: `--require "${join(folder, SHIM_FILES[0]!)}"`,
     RANGEPROOF_ADAPTER_COUNTS: counts,
   };
+}
+
+/** Swaps mocha's `--reporter json` for ours; a command without it is left as it is. */
+function mochaCommand(folder: string, command: string[]): string[] {
+  const builtIn = (arg: string, index: number) =>
+    arg === "--reporter=json" || (arg === "json" && command[index - 1] === "--reporter");
+  if (!command.some(builtIn)) return command;
+  const reporter = copyShim(folder, "mocha-reporter.cjs");
+  return command.map((arg, index) => {
+    if (!builtIn(arg, index)) return arg;
+    return arg === "json" ? reporter : `--reporter=${reporter}`;
+  });
+}
+
+/** Swaps jest's `--json` for our reporter; last, so it cannot swallow the test paths after it. */
+function jestCommand(folder: string, command: string[]): string[] {
+  if (!command.includes("--json")) return command;
+  const reporter = copyShim(folder, "jest-reporter.cjs");
+  return [...command.filter((arg) => arg !== "--json"), `--reporters=${reporter}`];
+}
+
+const REPORTERS: Partial<Record<TargetReport, (folder: string, command: string[]) => string[]>> = {
+  "mocha-json": mochaCommand,
+  "jest-json": jestCommand,
+};
+
+export interface PreparedRun {
+  command: string[];
+  env: Record<string, string>;
+}
+
+/**
+ * Makes `tree` ready for one test run: our reporter in place of the built-in JSON one and, if asked,
+ * the adapter. Whatever the package had under our names is removed, never written through.
+ */
+export function prepareRun(tree: string, format: TargetReport, command: string[], adapter: boolean): PreparedRun {
+  const root = realpathSync(tree);
+  const folder = join(root, ADAPTER_FOLDER);
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder);
+  const env = adapter ? loadAdapter(root, folder) : {};
+  return { env, command: REPORTERS[format]?.(folder, command) ?? command };
 }
 
 const isTally = (value: unknown): boolean =>

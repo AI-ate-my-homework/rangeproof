@@ -1,7 +1,7 @@
 // Runner: installs and tests each version in the sandbox, and reruns failures once to drop flaky ones.
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { type AdapterReading, prepareAdapter, readCounts } from "../adapter.ts";
+import { type AdapterReading, prepareRun, readCounts } from "../adapter.ts";
 import { type RunResult, tally, type VersionRun } from "../classify.ts";
 import type { TestResult } from "../reports.ts";
 import { runInstall, runTest, type SandboxResult } from "../sandbox.ts";
@@ -44,8 +44,8 @@ const adapted = (target: Target, version: string): boolean =>
 
 async function testOnce(target: Target, tree: string, out: string, useAdapter: boolean): Promise<TestRun> {
   const files = { targetDir: tree, timeoutMs: target.timeoutMs, stdoutFile: `${out}.stdout`, stderrFile: `${out}.stderr` };
-  const env = useAdapter ? prepareAdapter(tree) : {};
-  const result = ran(await runTest({ ...files, command: target.testCommand, env }));
+  const prepared = prepareRun(tree, target.reportFormat, target.testCommand, useAdapter);
+  const result = ran(await runTest({ ...files, ...prepared }));
   const counts = useAdapter ? { adapter: readCounts(tree) } : {};
   if (result.kind === "timeout") return { result: { kind: "crash", reason: "timeout", message: "tests timed out", stack: "" }, ...counts };
   const report = parseTestRun(target.reportFormat, readFileSync(files.stdoutFile, "utf8"), {

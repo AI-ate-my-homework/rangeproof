@@ -35,3 +35,12 @@ test("a kill shows as an interruption and a missing gate is the decision", (t) =
   assert.match(report, /Final untouched stretch: 10\.0 min/);
   assert.match(report, /Give the .* fork a SonarQube Cloud project/);
 });
+
+test("a worker that was refused a permission is the first thing to decide", (t) => {
+  const facts = openFacts(tempDir(t));
+  facts.add({ id: "job-a", kind: "fix", target: targets[0]!.name, input: {} });
+  facts.end("job-a", "parked", "configuration: tirion permission_fail, no fix was judged: asked for shell");
+  const report = buildReport({ runId: "r", facts, log: [], targets, spent: { runs: 1, usd: 1 }, sonarBaseUrl: "https://s" });
+  facts.close();
+  assert.match(report, /Fix the Tirion worker configuration: `job-a`/);
+});

@@ -19,6 +19,7 @@ export interface PullRequest {
   headRefName: string;
   baseRefName: string;
   isCrossRepository: boolean;
+  body?: string;
 }
 
 export type MergeResult =
@@ -136,12 +137,18 @@ export function createGitHub({ owner, gitBin = "git", ghBin = "gh" }: GitHubOpti
   }
 
   async function findPullRequest(repo: string, head: string, base: string): Promise<PullRequest | undefined> {
-    const fields = "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository";
+    const fields = "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,body";
     const out = await succeed(ghBin, ["pr", "list", "--repo", repo, "--head", head, "--state", "all", "--json", fields]);
     const matches = (JSON.parse(out) as PullRequest[]).filter(
       (pr) => pr.headRefName === head && pr.baseRefName === base && !pr.isCrossRepository,
     );
     return matches.find((pr) => pr.state === "OPEN") ?? matches[0];
+  }
+
+  /** An open pull request of an earlier round gets this round's body; an equal body is left alone. */
+  async function refreshBody(repo: string, { number, state, body }: PullRequest, wanted: string): Promise<void> {
+    if (state !== "OPEN" || body === undefined || body === wanted) return;
+    await succeed(ghBin, ["api", "--method", "PATCH", `repos/${repo}/pulls/${number}`, "-f", `body=${wanted}`]);
   }
 
   /** Looks up by head branch first; a closed pull request is returned as such, never replaced. */
@@ -151,7 +158,10 @@ export function createGitHub({ owner, gitBin = "git", ghBin = "gh" }: GitHubOpti
     assertBranch(head);
     assertBranch(base);
     const existing = await findPullRequest(repo, head, base);
-    if (existing) return { created: false, pullRequest: existing };
+    if (existing) {
+      await refreshBody(repo, existing, body);
+      return { created: false, pullRequest: existing };
+    }
     const args = ["pr", "create", "--repo", repo, "--head", head, "--base", base, "--title", title, "--body", body];
     const result = await exec(ghBin, args);
     // Look again even after a failure: the request may have been created before the error.

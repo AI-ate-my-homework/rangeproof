@@ -29,6 +29,8 @@ export type TirionOutcome =
   | "rate-limited"
   | "timeout"
   | "refused"
+  /** The run asked for something we do not allow: our configuration is at fault, not the fix. */
+  | "permission-fail"
   | "failed";
 
 export interface TirionResult {
@@ -54,6 +56,7 @@ interface Usage {
 
 interface Report {
   exit_code?: number;
+  exit_classification?: string;
   final_text?: string;
   error?: string;
   incomplete?: { had_tool_successes?: boolean };
@@ -112,6 +115,9 @@ function classify(run: Run): [TirionOutcome, string] {
   if (exitCode === 75) return ["provider-unreachable", "provider unreachable, retry later"];
   if (!report || report.exit_code !== exitCode) return ["failed", `no matching result file, exit ${exitCode}`];
   if (exitCode === 0) return ["done", "completed"];
+  if (report.exit_classification === "permission_fail") {
+    return ["permission-fail", report.error ?? "the run asked for a permission"];
+  }
   if (exitCode === 1) return ["incomplete", report.error ?? "run did not complete"];
   return ["failed", report.error ?? `unexpected exit ${exitCode}`];
 }
@@ -121,7 +127,8 @@ function assess(run: Run, reused = false): TirionResult {
   let [outcome, reason] = classify(run);
   const wrong = served.filter((model) => model !== REQUIRED_MODEL);
   // A failed run that reports no model step has nothing to verify; its own error is the better reason.
-  const answered = outcome === "done" || (outcome === "incomplete" && run.report?.model_steps !== 0);
+  const ran = outcome === "incomplete" || outcome === "permission-fail";
+  const answered = outcome === "done" || (ran && run.report?.model_steps !== 0);
   if (wrong.length) [outcome, reason] = ["refused", `served by ${wrong.join(", ")}, not ${REQUIRED_MODEL}`];
   else if (answered && (unnamed || !served.length)) [outcome, reason] = ["refused", "served model cannot be verified"];
   return {
@@ -144,6 +151,9 @@ function argsFor(options: TirionOptions, resultFile: string): string[] {
     "--cd", resolve(options.cwd),
     "--access", "workspace",
     "--prompt-permission-mode", "fail-on-ask",
+    // The worker only reads and edits files: the crew runs the package's code, in its own sandbox.
+    "--deny-tool", "shell",
+    "--shell-sandbox", "required",
     "--format", "result-json",
     "--result-file", resultFile,
     "--timeout", String(options.timeoutSec),

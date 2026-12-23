@@ -29,6 +29,7 @@ if (command === "create") {
   state.prs.push({ number: 1, url: "u", state: "OPEN", headRefOid: "${SHA}", headRefName: "fix", baseRefName: "main", isCrossRepository: false });
   exit(0);
 }
+if (args[0] === "api") exit(0);
 if (command === "view") exit(0, JSON.stringify(state.prs[0]));
 if (command === "merge") {
   if (state.blocked) exit(1, "", "merge blocked");
@@ -82,6 +83,18 @@ test("ensurePullRequest looks up by head branch before creating", async (t) => {
   assert.equal((await github.ensurePullRequest(options)).created, false);
   assert.equal(ran(gh.calls(), "create").length, 1);
   assert.equal(gh.calls()[0]![1], "list");
+});
+
+test("an open pull request with another body is updated, an equal or closed one is not", async (t) => {
+  const options = { repo, head: "fix", base: "main", title: "t", body: "new" };
+  const found = { headRefName: "fix", baseRefName: "main", isCrossRepository: false };
+  for (const [over, edits] of [[{ body: "old" }, 1], [{ body: "new" }, 0], [{ body: "old", state: "CLOSED" }, 0]] as const) {
+    const { github, gh } = fakes(t, {}, { prs: [open({ ...found, ...over })] });
+    await github.ensurePullRequest(options);
+    const calls = ran(gh.calls(), "api");
+    assert.equal(calls.length, edits, JSON.stringify(over));
+    if (edits) assert.deepEqual(calls[0]!.slice(1), ["--method", "PATCH", "repos/me/pkg/pulls/1", "-f", "body=new"]);
+  }
 });
 
 test("mergeOnce merges only the exact head, once", async (t) => {

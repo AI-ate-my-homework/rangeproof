@@ -105,10 +105,11 @@ const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : { prs: [
 const git = (...a) => cp.execFileSync("git", a, { cwd: ${JSON.stringify(bare)}, encoding: "utf8" }).trim();
 const flag = (name) => args[args.indexOf(name) + 1];
 const view = (pr) => ({ ...pr, headRefOid: git("rev-parse", "refs/heads/" + pr.headRefName) });
+if (args[0] === "api") state.prs[0].body = args.at(-1).slice("body=".length);
 if (args[1] === "list") console.log(JSON.stringify(state.prs.map(view)));
 if (args[1] === "view") console.log(JSON.stringify(view(state.prs[0])));
 if (args[1] === "create") state.prs.push({ number: state.prs.length + 1, url: "https://github.invalid/pull/" + (state.prs.length + 1),
-  state: "OPEN", headRefName: flag("--head"), baseRefName: flag("--base"), isCrossRepository: false });
+  state: "OPEN", body: flag("--body"), headRefName: flag("--head"), baseRefName: flag("--base"), isCrossRepository: false });
 if (args[1] === "merge") {
   const pr = state.prs[0];
   const head = view(pr).headRefOid;
@@ -368,6 +369,11 @@ async function refusedGate(check: Check, crew: Awaited<ReturnType<typeof setup>>
   check("crew: a failing gate is never merged", got.merges === 0 && got.pulls === 1, `${got.merges} merges`);
   check("crew: parked after exactly two rounds", got.fixes.join() === "parked" && got.commits === 2 && got.launches.length === 2);
   check("crew: the gate's reasons went back to Tirion once", lines(join(crew.dir, "tirion.sent-back")).join() === "sonar");
+  const [pull] = (JSON.parse(readFileSync(join(crew.dir, "gh.json"), "utf8")) as { prs: { body: string }[] }).prs;
+  check(
+    "crew: the pull request body names the run, the author and the versions",
+    ["run id `crew-plug`", "written by Tirion with claude-sonnet-5-6", "| rp-peer 2.0.0 |"].every((part) => pull!.body.includes(part)),
+  );
   check("crew: the report says it was rejected twice", crew.report().includes("rejected twice"));
 }
 

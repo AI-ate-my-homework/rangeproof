@@ -168,6 +168,8 @@ function interruptions({ log }: ReportInput): string[] {
 function decision(input: ReportInput): string {
   const all = input.facts.jobs();
   const find = (pattern: RegExp) => all.find((job) => job.status === "parked" && pattern.test(job.reason));
+  const misconfigured = find(/^configuration:/);
+  if (misconfigured) return `Fix the Tirion worker configuration: \`${misconfigured.id}\` stopped on "${oneLine(misconfigured.reason, 200)}".`;
   const noGate = find(/has no SonarQube project/);
   if (noGate) return `Give the ${noGate.target} fork a SonarQube Cloud project, or nothing of it will ever be merged.`;
   const budget = find(/^budget:/);

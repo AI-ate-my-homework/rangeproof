@@ -70,6 +70,17 @@ test("test-tooling and unknown failures are not source breaks", () => {
   assert.deepEqual(causes, []);
 });
 
+test("the harness asking a test case for 'suggestions' is test tooling, in mocha's and jest's shape", () => {
+  const asked = "Error at index 0 has suggestions. Please specify 'suggestions' property on the test error object.";
+  const jest = `assert(received)\n\nExpected value to be equal to:\n  true\nReceived:\n  false\n\nMessage:\n  ${asked}`;
+  const frame = "\n    at testInvalidTemplate (node_modules/eslint/lib/rule-tester/rule-tester.js:1273:14)";
+  const { versions } = classified(
+    [run("8", pass("mocha"), pass("jest"))],
+    [run("9", fail("mocha", asked, asked + frame), fail("jest", jest, jest + frame))],
+  );
+  assert.deepEqual(versions[0]!.failures.map((f) => f.category), ["test-tooling", "test-tooling"]);
+});
+
 test("install failures, crashes and missing tests are never clean", () => {
   const broken = (version: string, result: RunResult) => ({ version, result });
   const { versions } = classified(

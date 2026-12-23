@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { prepareAdapter, readCounts } from "../src/adapter.ts";
+import { prepareRun, readCounts } from "../src/adapter.ts";
 import { classify, type VersionRun } from "../src/classify.ts";
 import { newVersionsOf } from "../src/crew/probe.ts";
 import { forkBranch, listSourceFiles } from "../src/crew/repo.ts";
@@ -96,7 +96,7 @@ test("the adapter is copied fresh, old counts are deleted and odd ones are unkno
   const dir = tempDir(t);
   const counts = join(dir, ".rp-counts.json");
   writeFileSync(counts, "stale");
-  const env = prepareAdapter(dir);
+  const { env } = prepareRun(dir, "tap", ["node", "t.js"], true);
   assert.match(env.NODE_OPTIONS!, /\.rp-shim\/rule-tester-adapter\.cjs"$/);
   assert.ok("unknown" in readCounts(dir));
   for (const bad of ["no", "null", '{"eslintVersions":[],"converted":{"a":"b"},"unconverted":{}}']) {

@@ -58,10 +58,11 @@ const HARNESS_MESSAGES = [
   /^Test case\b.*\b(?:must|should)\b/i,
   /^(?:Did not specify errors|Duplicate test case|Test Scenarios for rule)\b/,
   /^(?:Error|Message) (?:should|must) (?:be|have|specify)\b/i,
+  /^Error at index \d+ has suggestions\. Please specify 'suggestions'/,
 ];
 const HARNESS_FRAME = /rule-?tester|test-?harness/i;
 /** Under jest the harness's reason is inside an `assert(received)` block, not on the first line. */
-const HARNESS_DETAIL = /\bMessage:\s+detected duplicate test case\b/;
+const HARNESS_DETAIL = /\bMessage:\s+(?:detected duplicate test case\b|Error at index \d+ has suggestions\. Please specify 'suggestions')/;
 
 const REMOVED_API = [
   /\bis not a (?:function|constructor)\b/,

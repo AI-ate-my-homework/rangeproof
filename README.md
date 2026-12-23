@@ -75,6 +75,10 @@ too; it is never assumed to be `main`. With `"adapter": "rule-tester"`, `shim/` 
 copy (never into a checkout that is committed) to convert old-format RuleTester data on ESLint 9+, and the
 report says what was converted. `"reportFormat": "exit-code"` treats a plain test script as one test.
 
+In the tested copy, mocha's `--reporter json` and jest's `--json` are replaced by the reporters in `shim/`,
+which write only each test's id, status, message and stack. A run that does not finish leaves no report and
+counts as a crash.
+
 ```sh
 npm run probe -- --target eslint-plugin-header   # grid and causes only: no Tirion, no GitHub writes
 ```
@@ -127,6 +131,8 @@ It shows that restarts do not duplicate work. It does not show that the real ser
   report appears, the crash is gone, the baseline fully passes and the test count is at least the baseline's.
   What still fails after the merge is reported and queued as further fix jobs.
 - A rejected fix or failed gate goes back to Tirion once, then the job waits for a human with its evidence.
+- The Tirion worker cannot run commands (`--deny-tool shell`, `--shell-sandbox required`). A `permission_fail`
+  is treated as our configuration problem: the job is parked, and no fix counts as rejected.
 - Both models must be `claude-sonnet-5-6`; a reply served by anything else is refused.
 
 ## Honest limits

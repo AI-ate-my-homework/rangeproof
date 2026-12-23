@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type ChildRecord, processStartTime, stopLeftover } from "./child.ts";
+import { type ChildRecord, processStartTime, saveChild, stopLeftover } from "./child.ts";
 import { assertSafeId, logStep } from "./log.ts";
 import { writeOnce } from "./once.ts";
 
@@ -56,8 +56,7 @@ export async function slowWork(job: JobContext, durationMs = 5000): Promise<void
   const pid = child.pid as number;
   const startTime = processStartTime(pid);
   if (startTime === undefined) throw new Error("slowWork child exited before it was recorded");
-  writeFileSync(`${childFile}.tmp`, JSON.stringify({ pid, startTime } satisfies ChildRecord));
-  renameSync(`${childFile}.tmp`, childFile);
+  saveChild(childFile, { pid, startTime });
   logStep(job.jobId, "slowWork", `started pid=${pid}`, job.logDir);
   child.stdin.end("go");
 

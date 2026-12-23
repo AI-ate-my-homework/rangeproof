@@ -20,6 +20,20 @@ test("only paths that really lie inside an allowed root are accepted", (t) => {
   assert.throws(() => allowedPath(join(root, "dangling"), [root]));
 });
 
+test("a path written outside the roots is refused before the file system is asked about it", (t) => {
+  const dir = tempDir(t);
+  const root = join(dir, "root");
+  const other = join(dir, "other");
+  mkdirSync(root);
+  mkdirSync(other);
+  symlinkSync(join(dir, "nowhere"), join(dir, "dangling"));
+  symlinkSync(other, join(root, "across"));
+  symlinkSync(root, join(dir, "alias"));
+  assert.throws(() => allowedPath(join(dir, "dangling"), [root]), /refusing path/);
+  assert.ok(allowedPath(join(root, "across", "x"), [root, other]).endsWith(join("other", "x")));
+  assert.ok(allowedPath(join(root, "x"), [join(dir, "alias")]).endsWith(join("root", "x")));
+});
+
 test("by default the project and the home folder are the roots", () => {
   assert.equal(allowedPath("state"), resolve("state"));
   assert.ok(allowedPath(join(homedir(), "reh", "state")));

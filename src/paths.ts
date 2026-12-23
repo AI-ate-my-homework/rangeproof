@@ -16,11 +16,19 @@ function real(path: string): string {
   return join(real(dirname(path)), basename(path));
 }
 
-/** The real path of `input`, which must lie inside one of the roots: the project or the home folder. */
+/**
+ * The real path of `input`, which must lie inside one of the roots: the project or the home folder.
+ * It is checked twice: as written, before the file system is asked about it, and again where it leads.
+ */
 export function allowedPath(input: string, roots: string[] = [PROJECT, homedir()]): string {
-  const path = real(resolve(input));
-  for (const root of roots) {
-    if (path.startsWith(real(resolve(root)) + sep)) return path;
+  const wanted = resolve(input);
+  const named = roots.map((root) => resolve(root));
+  const targets = named.map(real);
+  for (const base of [...named, ...targets]) {
+    if (wanted.startsWith(base + sep)) {
+      const path = real(wanted);
+      if (targets.some((target) => path.startsWith(target + sep))) return path;
+    }
   }
   throw new Error(`refusing path ${JSON.stringify(input)}: it must be inside ${roots.join(" or ")}`);
 }

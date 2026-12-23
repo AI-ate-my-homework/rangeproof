@@ -1,2 +1,135 @@
 # rangeproof
-A night crew that tests the version ranges npm packages claim to support, and fixes what is broken.
+
+A night crew that tests npm packages on a newer major of a peer dependency, and fixes what that breaks.
+
+## What it does
+
+For each target package it runs the package's own tests on the baseline versions of one peer (say eslint 9)
+and on a newer major (eslint 10). It groups the new failures into source-level causes, hands each cause to
+Tirion, retests every version, opens a pull request on **our fork**, and merges only when SonarQube Cloud
+passes that exact commit. In the morning it writes a report from what it stored.
+
+## Architecture
+
+| Omega agent | Does | LLM |
+| --- | --- | --- |
+| Scout | Newest peer release from the npm registry, base commit from the fork | none |
+| Runner | Installs and tests in a bubblewrap sandbox, reruns failures once, classifies | none |
+| Diagnostician | Reads one cause and returns `fix` or `skip`, a reason and a brief | `claude-sonnet-5-6` through the `claude` CLI |
+| Fixer | Takes the brief and runs Tirion in a separate git worktree | Tirion, `claude-sonnet-5-6` |
+| Gatekeeper | Verifies, commits, pushes, opens the pull request, waits for the gate, merges | none |
+| Reporter | Writes the morning report from stored facts and the run log | none |
+
+- **Threads.** A *probe* job (target, peer version, base commit) tests and classifies. Each cause becomes a *fix*
+  job. Each job is one Omega workflow thread with separate steps: diagnose, fix, verify, commit, push, pull
+  request, gate, merge, and a second round of all but the first.
+- **Handoff.** On `fix`, the Diagnostician hands off to the Fixer with Omega's handoff. The other agents' work
+  runs as workflow tool steps; they are deterministic and call no model.
+- **Facts.** `state/<run-id>/facts.db` holds jobs and step results. Every step checks it first, so a thread that
+  Omega restarts from the beginning does nothing twice. Git, GitHub and Tirion steps also check the real world,
+  for the case where the effect happened but was not recorded.
+- **One at a time.** Jobs run one after another. A merge moves the base, so queued jobs on the old base are
+  marked superseded and the new base is probed again.
+- **Code.** `src/night.ts` (the loop), `src/report.ts`, `src/crew/` (the agents and jobs), and the parts they use
+  in `src/`: `sandbox.ts`, `classify.ts`, `verify.ts`, `tirion.ts`, `github.ts`, `sonar.ts`, `budget.ts`.
+
+## Setup
+
+Needs Linux, Node 22.18+, `bwrap` (with user namespaces), `git`, `npm`, and logged-in `gh`, `claude` and `tirion`.
+
+```sh
+npm install
+export RANGEPROOF_OWNER=your-github-account   # required; only its repositories are pushed to or merged in
+export SONAR_TOKEN=...                        # optional for public projects
+```
+
+The variables are read from the environment; no `.env` file is loaded. Git needs a commit identity, and `gh`
+must be able to authenticate `git` (`gh auth setup-git`).
+
+`targets.json` ships **empty**. Add one entry per package:
+
+```json
+[{
+  "name": "eslint-plugin-example",
+  "upstreamRepo": "someone/eslint-plugin-example",
+  "forkRepo": "your-github-account/eslint-plugin-example",
+  "baseBranch": "main",
+  "commit": "0000000000000000000000000000000000000000",
+  "peerName": "eslint",
+  "baselineVersions": ["9"],
+  "newVersions": ["10"],
+  "installArgs": ["--no-audit", "--no-fund"],
+  "extraPackages": [],
+  "testCommand": ["npx", "mocha", "--reporter", "json", "tests"],
+  "reportFormat": "mocha-json",
+  "timeoutMs": 600000,
+  "sonarProjectKey": "your-github-account_eslint-plugin-example"
+}]
+```
+
+The night uses the fork's current base commit, not `commit`. The Scout queues work when the registry's newest
+release is a newer major than the baseline; `newVersions` are tested alongside it. The fork needs a SonarQube
+Cloud project that analyses its pull requests; without `sonarProjectKey` a fix is opened but never merged.
+
+## How to run
+
+```sh
+npm run night -- --hours 6.25 --run-id 2026-12-23
+npm run report -- --run-id 2026-12-23        # writes runs/2026-12-23-report.md
+```
+
+- The same `--run-id` resumes: unfinished jobs, the budget and the end time (set at first start) are kept.
+- A lock allows one night per state directory.
+- A heartbeat is printed every minute. Each step goes to `runs/<run-id>.log`.
+- On an empty queue it checks npm and the fork bases every 10 minutes and logs that as idle.
+  `--exit-when-idle` stops instead.
+- After a rate limit or exit 75 it waits 60 s, doubling up to 30 min.
+- Caps: `--max-runs 12`, `--max-usd 10`, `--reserve-usd 1` (charged while a run's cost is unknown). The night is
+  the run id, so nothing resets at any clock time.
+
+## The kill test
+
+```sh
+npm run plug-test
+```
+
+The first part kills a small demo job mid-step. The second kills the whole crew with SIGKILL **during a fix,
+during a push and during the gate**, restarts it, and checks for one commit, one pull request and one merge.
+Two further nights check that a failing gate and a missing SonarQube project are never merged.
+
+**It uses fakes:** `tirion`, `claude`, `gh`, SonarQube and the npm registry are stand-ins, and the GitHub remote
+is a local bare repository. The night process, Omega, git, the sandbox, `npm install` and the signals are real.
+It shows that restarts do not duplicate work. It does not show that the real services behave as the fakes do.
+
+## Safety rules
+
+- Unknown is never a pass. An unreadable report, a missing gate, a stale analysis or an unverifiable model
+  parks the job or fails it.
+- Merge needs a gate `OK` for the exact head commit, and the merge is pinned to that commit.
+- Only repositories of `RANGEPROOF_OWNER` are cloned, pushed to or merged in. No force pushes.
+- Package code runs only in the sandbox: network off for tests, `npm install --ignore-scripts`, home hidden,
+  and never inside a git checkout we run git in.
+- Package text is untrusted. The Diagnostician has no tools; its reply must be the agreed JSON.
+- A fix that touches tests, lockfiles or peer ranges, or breaks a passing test, is rejected.
+- A rejected fix or failed gate goes back to Tirion once, then the job waits for a human with its evidence.
+- Both models must be `claude-sonnet-5-6`; a reply served by anything else is refused.
+
+## Honest limits
+
+- **The real services have not been run end to end.** The crew has only met the fakes above. In particular the
+  `claude` provider follows `claude --help` and the CLI's JSON result shape, but has not made a live call. If
+  the shape differs, or the CLI reports a second model in `modelUsage`, diagnoses are refused.
+- Tirion's built-in Vortex checks are not available to participants, so the gate reads SonarQube Cloud directly.
+- Tirion is confined by its own `workspace` access mode, not by our sandbox.
+- Only failures recognised as removed or renamed APIs, with a stack frame in the package, are attributed to the
+  source. Others are reported, not fixed.
+- One rerun removes some flaky tests, not all.
+- A Tirion run killed midway and relaunched counts once against the run cap, though the report counts both launches.
+- A job already running when time is up is finished, so a night can end late.
+- If `git` itself is killed (not just the night), a leftover `index.lock` will fail that job until removed.
+- Cost figures are the tools' own estimates.
+
+## Tools used
+
+- **Tirion** (main tool, Sonnet 5.6).
+- **Claude Code** (planning, review, prompts).

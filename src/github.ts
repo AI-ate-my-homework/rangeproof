@@ -42,7 +42,7 @@ function exec(bin: string, args: string[], cwd?: string): Promise<Output> {
   });
 }
 
-async function succeed(bin: string, args: string[], cwd?: string): Promise<string> {
+export async function succeed(bin: string, args: string[], cwd?: string): Promise<string> {
   const { code, stdout, stderr } = await exec(bin, args, cwd);
   if (code !== 0) throw new Error(`${bin} ${args.join(" ")} exited ${code}: ${stderr.trim()}`);
   return stdout.trim();

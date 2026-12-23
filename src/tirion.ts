@@ -16,6 +16,8 @@ export interface TirionOptions {
   /** Unique per job attempt: a finished successful result here is reused, not paid for again. */
   resultFile: string;
   tirionBin?: string;
+  /** Called before a new run starts, once any leftover run is stopped; not called when a result is reused. */
+  beforeLaunch?: () => void | Promise<void>;
   /** How long past timeoutSec before the process group is killed. */
   graceSec?: number;
 }
@@ -68,7 +70,7 @@ interface Run {
 
 type SavedRun = ChildRecord & { promptHash: string };
 
-const RATE_LIMIT =
+export const RATE_LIMIT =
   /usage limit|rate.?limit|(plan|weekly|session|5-hour) limit|hit your limit|quota exceeded|insufficient_quota|too many requests/i;
 
 function readJson<T>(path: string): T | undefined {
@@ -213,5 +215,6 @@ export async function runTirion(options: TirionOptions): Promise<TirionResult> {
     }
   }
   rmSync(resultFile, { force: true }); // never read an earlier attempt's answer as this one's
+  await options.beforeLaunch?.();
   return assess(await launch(options, resultFile, promptHash));
 }

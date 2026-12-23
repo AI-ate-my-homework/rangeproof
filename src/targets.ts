@@ -20,6 +20,8 @@ export interface Target {
   testCommand: string[];
   reportFormat: ReportFormat;
   timeoutMs: number;
+  /** SonarQube Cloud project of the fork. Without it no fix is ever merged. */
+  sonarProjectKey?: string;
 }
 
 export const REPORT_FORMATS: readonly ReportFormat[] = ["mocha-json", "tap", "jest-json"];
@@ -71,7 +73,10 @@ function isSafeName(value: string): boolean {
   }
 }
 
+const optional = (check: Check): Check => (value) => value === undefined || check(value);
+
 const FIELDS: Record<keyof Target, [Check, string]> = {
+  sonarProjectKey: [optional(matches(/^[A-Za-z0-9_.:-]+$/)), "a SonarQube project key, or absent"],
   name: [text(isSafeName), "letters, digits, '-' or '_'"],
   upstreamRepo: [matches(REPO), "owner/repo"],
   forkRepo: [matches(REPO), "owner/repo"],

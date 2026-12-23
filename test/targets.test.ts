@@ -26,6 +26,7 @@ test("every invalid field is reported", () => {
     testCommand: "npm test",
     reportFormat: "junit",
     timeoutMs: 0,
+    sonarProjectKey: "has space",
   };
   for (const [field, value] of Object.entries(bad)) {
     assert.throws(() => parseTargets([{ ...fixture(), [field]: value }]), new RegExp(`${field} must be`), field);

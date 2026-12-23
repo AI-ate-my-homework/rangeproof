@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type ChildRecord, processStartTime, stopLeftover } from "../src/child.ts";
+import { crewPlugTest } from "./crew-plug.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const jobId = `plug-${Date.now()}-${process.pid}`;
@@ -110,5 +111,6 @@ try {
 }
 
 console.log(`log: ${logFile}`);
+await crewPlugTest(check);
 console.log(failures === 0 ? "PASS plug-test" : `FAIL plug-test (${failures} failed)`);
 process.exitCode = failures === 0 ? 0 : 1;

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { describeCounts } from "./adapter.ts";
 import type { VersionClassification, VersionRun } from "./classify.ts";
+import type { Adoption } from "./crew/adopt.ts";
 import type { Rejection } from "./crew/fix.ts";
 import type { FixInput, GridFact } from "./crew/probe.ts";
 import { describeRun } from "./crew/runner.ts";
@@ -13,7 +14,8 @@ import { runOnce } from "./crew/steps.ts";
 import { type SweepInput, sweptResult } from "./crew/sweep.ts";
 import { sweepSection } from "./sweepReport.ts";
 import { createBudget } from "./budget.ts";
-import { assertSafeId } from "./log.ts";
+import { safeId } from "./log.ts";
+import { allowedPath } from "./paths.ts";
 import { type Facts, type Job, openFacts } from "./store/facts.ts";
 import { loadTargets, type Target } from "./targets.ts";
 
@@ -33,15 +35,29 @@ const fixJobs = ({ facts }: ReportInput) => facts.jobs<FixInput>().filter((job) 
 const probeJobs = ({ facts }: ReportInput) => facts.jobs<ProbeInput>().filter((job) => job.kind === "probe");
 const launches = ({ log }: ReportInput) => log.filter((line) => line.includes(" tirion launched ")).length;
 
+/** What an earlier night left for this job, if the run found usable work. */
+function adoption({ facts }: ReportInput, { id }: Job): { used: boolean; text: string } | undefined {
+  const head = facts.get<Adoption>(id, "adopt")?.head;
+  if (!head) return undefined;
+  const what = `commit \`${head.sha}\` on \`${head.name}\``;
+  const rejected = facts.get<Rejection>(id, "rejected-0");
+  if (rejected) {
+    return { used: false, text: `An earlier night's ${what} was rejected and not used: ${oneLine(rejected.reasons.join("; "), 200)}` };
+  }
+  return { used: true, text: `Adopted from an earlier night: ${what} is not this run's fix.` };
+}
+
 function verdict(input: ReportInput): string {
   const jobs = fixJobs(input);
   const count = (status: string) => jobs.filter((job) => job.status === status).length;
   const [merged, parked, skipped, open] = [count("merged"), count("parked"), count("skipped"), count("queued")];
   const stuck = input.facts.jobs().filter((job) => job.kind === "probe" && job.status === "parked").length;
   const untested = input.targets.filter((target) => !probeJobs(input).some((job) => job.target === target.name)).length;
+  const adopted = jobs.filter((job) => job.status === "merged" && adoption(input, job)?.used).length;
+  const earlier = adopted > 0 ? ` (${adopted} adopted from an earlier night, not fixed in this run)` : "";
   let mood = "Nothing was merged, and nothing is claimed.";
   if (merged > 0) mood = parked + open + stuck > 0 ? "A mixed night." : "The crew may be thanked.";
-  return `**Verdict:** ${merged} fix(es) merged, ${parked} parked, ${skipped} skipped, ${open} unfinished, ${stuck} probe(s) stuck, ${untested} target(s) never tested; ${launches(input)} Tirion launch(es), about $${input.spent.usd.toFixed(2)} charged to the budget. ${mood}`;
+  return `**Verdict:** ${merged} fix(es) merged${earlier}, ${parked} parked, ${skipped} skipped, ${open} unfinished, ${stuck} probe(s) stuck, ${untested} target(s) never tested; ${launches(input)} Tirion launch(es), about $${input.spent.usd.toFixed(2)} charged to the budget. ${mood}`;
 }
 
 function gridOf(input: ReportInput, probe: Job<ProbeInput>): Map<string, string> {
@@ -64,9 +80,9 @@ function grid(input: ReportInput): string[] {
   return ["| target | version | before | after |", "| --- | --- | --- | --- |", ...rows];
 }
 
-/** A job's one pull request, whichever round opened it. */
+/** A job's pull request: this night's if it opened one, else the adopted one. */
 const pullOf = ({ facts }: ReportInput, { id }: Job) =>
-  facts.get<{ number: number; url: string }>(id, "pr-1") ?? facts.get<{ number: number; url: string }>(id, "pr-2");
+  [1, 2, 0].map((round) => facts.get<{ number: number; url: string }>(id, `pr-${round}`)).find(Boolean);
 
 function gateLink(input: ReportInput, job: Job<FixInput>): string {
   const key = input.targets.find((target) => target.name === job.target)?.sonarProjectKey;
@@ -78,9 +94,11 @@ function gateLink(input: ReportInput, job: Job<FixInput>): string {
 function fixes(input: ReportInput): string[] {
   const lines = fixJobs(input).flatMap((job) => {
     const pull = pullOf(input, job);
-    if (!pull) return [];
+    const earlier = adoption(input, job);
+    const note = earlier ? ` ${earlier.text}` : "";
+    if (!pull) return earlier ? [`- \`${job.id}\`: no pull request in this run.${note}`] : [];
     const state = job.status === "merged" ? "merged" : `NOT merged (${job.status === "queued" ? "unfinished" : job.status})`;
-    return [`- \`${job.id}\`: ${state}. Pull request: ${pull.url}. Gate: ${gateLink(input, job)}`];
+    return [`- \`${job.id}\`: ${state}. Pull request: ${pull.url}. Gate: ${gateLink(input, job)}${note}`];
   });
   return lines.length ? lines : ["- No pull request was opened."];
 }
@@ -96,7 +114,7 @@ function sweptOf({ facts }: ReportInput, job: Job): Tested[] {
 /** Every test run a job stored. */
 const runsOf = (input: ReportInput, job: Job): Tested[] => [
   ...["baseline", "newer"].flatMap((key) => input.facts.get<GridFact>(job.id, key)?.runs ?? []),
-  ...[1, 2].flatMap((round) => input.facts.get<{ after?: VersionRun[] }>(job.id, `verify-${round}`)?.after ?? []),
+  ...[0, 1, 2].flatMap((round) => input.facts.get<{ after?: VersionRun[] }>(job.id, `verify-${round}`)?.after ?? []),
   ...sweptOf(input, job),
 ];
 
@@ -143,7 +161,7 @@ function problems(input: ReportInput): string[] {
   });
   const jobs = input.facts.jobs().flatMap((job) => {
     if (["done", "merged"].includes(job.status)) return [];
-    const tried = [1, 2].flatMap((round) => input.facts.get<Rejection>(job.id, `rejected-${round}`)?.reasons ?? []);
+    const tried = [0, 1, 2].flatMap((round) => input.facts.get<Rejection>(job.id, `rejected-${round}`)?.reasons ?? []);
     const why = job.status === "queued" ? "not finished when the night ended" : job.reason;
     return [`- \`${job.id}\` ${job.status === "queued" ? "unfinished" : job.status}: ${oneLine(why)}${tried.length ? ` (rejections: ${oneLine(tried.join("; "))})` : ""}`];
   });
@@ -236,20 +254,21 @@ async function main(): Promise<void> {
   const { values } = parseArgs({
     options: { "run-id": { type: "string" }, "state-dir": text("state"), "log-dir": text("runs"), targets: text("targets.json") },
   });
-  const runId = values["run-id"];
-  if (!runId) throw new Error("usage: npm run report -- --run-id <id>");
-  assertSafeId(runId);
-  const runDir = join(values["state-dir"], runId);
+  if (!values["run-id"]) throw new Error("usage: npm run report -- --run-id <id>");
+  const runId = safeId(values["run-id"]);
+  const runDir = join(allowedPath(values["state-dir"]), runId);
+  const logDir = allowedPath(values["log-dir"]);
+  const targetsFile = allowedPath(values.targets);
   if (!existsSync(join(runDir, "facts.db"))) throw new Error(`no stored facts for run ${runId} in ${runDir}`);
-  const logFile = join(values["log-dir"], `${runId}.log`);
-  const output = join(values["log-dir"], `${runId}-report.md`);
+  const logFile = join(logDir, `${runId}.log`);
+  const output = join(logDir, `${runId}-report.md`);
   await runOnce("reporter", async () => {
     const facts = openFacts(runDir);
     try {
       const spent = createBudget({ file: join(runDir, "budget.db"), night: runId, maxRuns: 0, maxUsd: 0, reserveUsdPerRun: 0 }).spentTonight();
       const log = existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean) : [];
       const sonarBaseUrl = process.env.RANGEPROOF_SONAR_URL ?? "https://sonarcloud.io";
-      writeFileSync(output, buildReport({ runId, facts, log, spent, sonarBaseUrl, targets: loadTargets(values.targets) }));
+      writeFileSync(output, buildReport({ runId, facts, log, spent, sonarBaseUrl, targets: loadTargets(targetsFile) }));
     } finally {
       facts.close();
     }

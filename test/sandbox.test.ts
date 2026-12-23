@@ -52,7 +52,7 @@ test("the environment is cleared, the network is off and only the target is writ
     process.exit(3);
   `);
   assert.deepEqual(result, { kind: "exited", exitCode: 3 });
-  assert.equal(stdout(), "CI,HOME,PATH\n0\nEROFS\n");
+  assert.equal(stdout(), "CI,HOME,PATH,TMPDIR\n0\nEROFS\n");
 });
 
 test("a timeout kills the whole process tree", async (t) => {

@@ -8,6 +8,7 @@ import { type Classification, classify, type VersionClassification, type Version
 import { describeSites } from "./crew/probe.ts";
 import { type Checkouts, ensureSnapshot, forkHead, listSourceFiles } from "./crew/repo.ts";
 import { describeRun, runGrid } from "./crew/runner.ts";
+import { allowedPath, allowedTool } from "./paths.ts";
 import { loadTargets, type Target } from "./targets.ts";
 
 function gridLines(runs: VersionRun[]): string[] {
@@ -58,11 +59,11 @@ async function main(): Promise<void> {
   const { values } = parseArgs({
     options: { target: { type: "string" }, targets: text("targets.json"), "state-dir": text("state") },
   });
-  const target = loadTargets(values.targets).find((entry) => entry.name === values.target);
+  const target = loadTargets(allowedPath(values.targets)).find((entry) => entry.name === values.target);
   if (!target) throw new Error(`usage: npm run probe -- --target <name>; no target ${values.target} in ${values.targets}`);
   const owner = process.env.RANGEPROOF_OWNER ?? target.forkRepo.split("/")[0]!;
-  const runDir = join(resolve(values["state-dir"]), "probe", target.name);
-  const result = await probeTarget({ runDir, config: { owner, gitBin: process.env.RANGEPROOF_GIT_BIN } }, target);
+  const runDir = join(allowedPath(values["state-dir"]), "probe", target.name);
+  const result = await probeTarget({ runDir, config: { owner, gitBin: allowedTool("git", process.env.RANGEPROOF_GIT_BIN) } }, target);
   console.log([
     `${target.name}: ${target.forkRepo} at ${result.base}`,
     ...gridLines(result.runs),

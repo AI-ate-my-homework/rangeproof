@@ -1,4 +1,5 @@
-// A fix job: diagnose, then up to two rounds of fix, verify, commit, push, pull request, gate and merge.
+// A fix job: first an earlier night's pushed work, if any, is verified, gated and merged (round 0). Else
+// diagnose, then up to two rounds of fix, verify, commit, push, pull request, gate and merge.
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Cause } from "../classify.ts";
@@ -8,6 +9,7 @@ import type { Target } from "../targets.ts";
 import { RetryLater } from "../retry.ts";
 import { runTirion, type TirionResult } from "../tirion.ts";
 import { verifyFix } from "../verify.ts";
+import { type Adoption, findEarlier } from "./adopt.ts";
 import { diagnose, type Diagnosis } from "./agents.ts";
 import { type Crew, targetOf } from "./context.ts";
 import { describeSites, type FixInput, type GridFact, newVersionsOf, queueFollowUps } from "./probe.ts";
@@ -33,7 +35,12 @@ const ROUNDS = [1, 2];
 const label = (api: string): string => api.replace(/\s+/g, " ").replace(/[`@#<>]/g, "").slice(0, 60);
 
 const fact = <T>({ crew, job }: Context, key: string): T | undefined => crew.facts.get<T>(job.id, key);
-const branchOf = ({ job }: Context) => `rangeproof/${job.id}`;
+/** Round 0 is the adopted branch; this night's own rounds never push to a branch that already existed. */
+function branchOf(ctx: Context, round: number): string {
+  const adoption = fact<Adoption>(ctx, "adopt");
+  if (round === 0) return adoption!.head!.name;
+  return adoption?.branch ?? `rangeproof/${ctx.job.id}`;
+}
 const jobDir = ({ crew, job }: Context) => join(crew.runDir, "jobs", job.id);
 
 function park({ crew, job }: Context, reason: string): { summary: string } {
@@ -110,11 +117,19 @@ function briefFor(ctx: Context, round: number): string {
   ].join("\n");
 }
 
-async function worktree({ crew, job, target }: Context): Promise<string> {
+async function worktree(ctx: Context, round: number): Promise<string> {
+  const { crew, job, target } = ctx;
   const repoDir = await ensureClone(crew, target, job.input.base);
-  const dir = join(crew.runDir, "worktrees", job.id);
-  const branch = `rangeproof/${job.id}`;
-  return (await crew.github.ensureWorktree({ repoDir, dir, branch, base: job.input.base })).dir;
+  const dir = join(crew.runDir, "worktrees", round === 0 ? `${job.id}.adopted` : job.id);
+  const base = round === 0 ? fact<Adoption>(ctx, "adopt")!.head!.sha : job.input.base;
+  return (await crew.github.ensureWorktree({ repoDir, dir, branch: branchOf(ctx, round), base })).dir;
+}
+
+async function adoptStep(ctx: Context): Promise<StepValue> {
+  const { crew, job, target } = ctx;
+  const adoption = await findEarlier(crew, target, job.id, job.input.base);
+  if (adoption.head) crew.facts.set(job.id, "commit-0", { summary: adoption.summary, sha: adoption.head.sha });
+  return adoption;
 }
 
 function tirionOutcome(ctx: Context, round: number, attempt: number, result: TirionResult): StepValue {
@@ -152,7 +167,7 @@ async function fixStep(ctx: Context, round: number): Promise<StepValue> {
     crew.facts.end(job.id, "superseded", "the fork base moved before the fix");
     return undefined;
   }
-  const cwd = await worktree(ctx);
+  const cwd = await worktree(ctx, round);
   const attempt = fact<number>(ctx, `attempt-${round}`) ?? 1;
   const key = `${job.id}-${round}-${attempt}`;
   const reservation = crew.budget.reserve(key);
@@ -175,7 +190,9 @@ async function fixStep(ctx: Context, round: number): Promise<StepValue> {
 async function verifyStep(ctx: Context, round: number): Promise<StepValue> {
   const { crew, job, target } = ctx;
   const { cause, version, base, probeId, exact } = job.input;
-  const cwd = await worktree(ctx);
+  const cwd = await worktree(ctx, round);
+  // Exactly the adopted head is tested, whatever the folder held before.
+  if (round === 0) await resetWorktree(crew, cwd, fact<Adoption>(ctx, "adopt")!.head!.sha);
   const versions = [...target.baselineVersions, ...newVersionsOf(target, version, exact)];
   const { runs: after } = await runGrid(target, cwd, join(crew.runDir, "work", job.id, `verify-${round}`), versions);
   const before = ["baseline", "newer"].flatMap((key) => crew.facts.get<GridFact>(probeId, key)!.runs);
@@ -189,13 +206,13 @@ async function verifyStep(ctx: Context, round: number): Promise<StepValue> {
 async function commitStep(ctx: Context, round: number): Promise<StepValue> {
   const { job, target, crew } = ctx;
   const message = `fix: support ${target.peerName} ${job.input.version} (${label(job.input.cause.api)})`;
-  const result = await crew.github.commitOnce({ cwd: await worktree(ctx), jobId: `${job.id}-r${round}`, message });
+  const result = await crew.github.commitOnce({ cwd: await worktree(ctx, round), jobId: `${job.id}-r${round}`, message });
   if (result.status === "nothing-to-commit") return park(ctx, `round ${round} changed nothing`);
   return { summary: `${result.status} ${result.sha}`, sha: result.sha } as StepValue;
 }
 
-async function pushStep(ctx: Context): Promise<StepValue> {
-  const options = { cwd: await worktree(ctx), repo: ctx.target.forkRepo, branch: branchOf(ctx) };
+async function pushStep(ctx: Context, round: number): Promise<StepValue> {
+  const options = { cwd: await worktree(ctx, round), repo: ctx.target.forkRepo, branch: branchOf(ctx, round) };
   const result = await ctx.crew.github.pushOnce(options);
   return { summary: `${result.status} ${result.sha}`, sha: result.sha } as StepValue;
 }
@@ -205,7 +222,7 @@ async function pullRequest(ctx: Context, round: number) {
   const { version } = job.input;
   return crew.github.ensurePullRequest({
     repo: target.forkRepo,
-    head: branchOf(ctx),
+    head: branchOf(ctx, round),
     base: await forkBranch(crew, target),
     title: `Support ${target.peerName} ${version}: ${label(job.input.cause.api)}`,
     body: pullBody(crew, job, target, round),
@@ -254,31 +271,54 @@ async function mergeStep(ctx: Context, round: number): Promise<StepValue> {
   if (result.status === "refused" || result.status === "unknown") return park(ctx, `merge ${result.status}: ${result.reason}`);
   const { after } = fact<{ after: GridFact["runs"] }>(ctx, `verify-${round}`)!;
   // Before the job ends, so a kill in between repeats this step instead of losing the follow-ups.
-  const sourceFiles = listSourceFiles(await worktree(ctx));
+  const sourceFiles = listSourceFiles(await worktree(ctx, round));
   const remaining = queueFollowUps(crew, job, after, sourceFiles, await forkHead(crew, target));
   crew.facts.end(job.id, "merged", pull.url);
   return { summary: `${result.status} ${pull.url}; ${remaining}` };
 }
 
-/** A round's step runs only while that round is alive: after its fix, and until something rejects it. */
-function roundSteps(ctx: Context, round: number): Step[] {
-  const alive = () => fact(ctx, `rejected-${round}`) === undefined;
-  const step = (agent: Step["agent"], name: string, after: () => boolean, run: () => Promise<StepValue>): Step => ({
+/** A round's step runs only while that round is alive: after the step before it, and until rejected. */
+function stepOf(ctx: Context, round: number) {
+  return (agent: Step["agent"], name: string, after: () => boolean, run: () => Promise<StepValue>): Step => ({
     agent,
     name: `${name}-${round}`,
-    run: () => (alive() && after() ? run() : undefined),
+    run: () => (fact(ctx, `rejected-${round}`) === undefined && after() ? run() : undefined),
   });
-  const has = (key: string) => () => fact(ctx, `${key}-${round}`) !== undefined;
-  const wanted = () => round === 1 || fact(ctx, "rejected-1") !== undefined;
-  const accepted = () => fact<{ accepted: boolean }>(ctx, `verify-${round}`)?.accepted === true;
+}
+
+const has = (ctx: Context, key: string) => () => fact(ctx, key) !== undefined;
+const accepted = (ctx: Context, round: number) => () =>
+  fact<{ accepted: boolean }>(ctx, `verify-${round}`)?.accepted === true;
+
+/** From an open pull request to the merge; the same for adopted work and for this night's. */
+function landSteps(ctx: Context, round: number, ready: () => boolean): Step[] {
+  const step = stepOf(ctx, round);
+  return [
+    step("gatekeeper", "pr", ready, () => pullStep(ctx, round)),
+    step("gatekeeper", "gate", has(ctx, `pr-${round}`), () => gateStep(ctx, round)),
+    step("gatekeeper", "merge", has(ctx, `gate-${round}`), () => mergeStep(ctx, round)),
+  ];
+}
+
+/** Round 0: no Tirion, only an earlier night's commit, verified and gated like any other. */
+function adoptedSteps(ctx: Context): Step[] {
+  return [
+    { agent: "gatekeeper", name: "adopt", run: () => adoptStep(ctx) },
+    stepOf(ctx, 0)("gatekeeper", "verify", has(ctx, "commit-0"), () => verifyStep(ctx, 0)),
+    ...landSteps(ctx, 0, accepted(ctx, 0)),
+  ];
+}
+
+function roundSteps(ctx: Context, round: number): Step[] {
+  const step = stepOf(ctx, round);
+  const unadopted = () => !fact<Adoption>(ctx, "adopt")?.head || fact(ctx, "rejected-0") !== undefined;
+  const wanted = () => (round === 1 ? unadopted() : fact(ctx, "rejected-1") !== undefined);
   return [
     step("fixer", "fix", wanted, () => fixStep(ctx, round)),
-    step("gatekeeper", "verify", has("fix"), () => verifyStep(ctx, round)),
-    step("gatekeeper", "commit", accepted, () => commitStep(ctx, round)),
-    step("gatekeeper", "push", has("commit"), () => pushStep(ctx)),
-    step("gatekeeper", "pr", has("push"), () => pullStep(ctx, round)),
-    step("gatekeeper", "gate", has("pr"), () => gateStep(ctx, round)),
-    step("gatekeeper", "merge", has("gate"), () => mergeStep(ctx, round)),
+    step("gatekeeper", "verify", has(ctx, `fix-${round}`), () => verifyStep(ctx, round)),
+    step("gatekeeper", "commit", accepted(ctx, round), () => commitStep(ctx, round)),
+    step("gatekeeper", "push", has(ctx, `commit-${round}`), () => pushStep(ctx, round)),
+    ...landSteps(ctx, round, has(ctx, `push-${round}`)),
   ];
 }
 
@@ -290,11 +330,14 @@ function close(ctx: Context): StepValue {
 
 export async function runFix(crew: Crew, job: Job<FixInput>): Promise<void> {
   const ctx: Context = { crew, job, target: targetOf(crew, job.target) };
-  if (fact(ctx, "diagnose") === undefined && (await forkHead(crew, ctx.target)) !== job.input.base) {
+  // Past a pull request the base may have moved through our own merge, which the steps sort out.
+  const started = fact(ctx, "diagnose") !== undefined || fact(ctx, "pr-0") !== undefined;
+  if (!started && (await forkHead(crew, ctx.target)) !== job.input.base) {
     crew.facts.end(job.id, "superseded", "the fork base moved");
     return;
   }
   await runThread(crew, job, [
+    ...adoptedSteps(ctx),
     { agent: "diagnostician", name: "diagnose", run: () => diagnoseStep(ctx) },
     ...ROUNDS.flatMap((round) => roundSteps(ctx, round)),
     { agent: "gatekeeper", name: "close", run: () => close(ctx) },

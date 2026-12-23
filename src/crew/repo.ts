@@ -85,9 +85,40 @@ export function listSourceFiles(root: string, folder = ""): string[] {
   });
 }
 
+export interface RemoteBranch {
+  name: string;
+  sha: string;
+}
+
+/** The fork's branches matching the patterns, read live. A failed listing throws; it never reads as "none". */
+export async function forkBranches(crew: Checkouts, target: Target, patterns: string[]): Promise<RemoteBranch[]> {
+  const refs = patterns.map((pattern) => `refs/heads/${pattern}`);
+  const listing = await git(crew, undefined, "ls-remote", forkUrl(crew, target), ...refs);
+  return listing.split("\n").filter(Boolean).map((line) => {
+    const [sha = "", ref = ""] = line.split("\t");
+    return { name: ref.slice("refs/heads/".length), sha };
+  });
+}
+
+/**
+ * True if the branch head is nothing but this job's commits on top of exactly `base`: each carries a
+ * `RangeProof-Job: <jobId>-r<round>` trailer, and `base` is in its history.
+ */
+export async function isJobWork(crew: Checkouts, repo: string, base: string, branch: RemoteBranch, jobId: string): Promise<boolean> {
+  await git(crew, repo, "fetch", "origin", `refs/heads/${branch.name}`);
+  if ((await git(crew, repo, "rev-list", "--count", `${branch.sha}..${base}`)) !== "0") return false;
+  const format = "--format=%H %(trailers:key=RangeProof-Job,valueonly,separator=%x2C)";
+  const commits = (await git(crew, repo, "log", format, `${base}..${branch.sha}`)).split("\n").filter(Boolean);
+  const prefix = `${jobId}-r`;
+  return commits.length > 0 && commits.every((line) => {
+    const trailer = line.slice(line.indexOf(" ") + 1).trim();
+    return trailer.startsWith(prefix) && /^\d+$/.test(trailer.slice(prefix.length));
+  });
+}
+
 /** Drops uncommitted edits, so a new Tirion run never starts from another run's half-made ones. */
-export async function resetWorktree(crew: Checkouts, dir: string): Promise<void> {
-  await git(crew, dir, "reset", "--hard", "HEAD");
+export async function resetWorktree(crew: Checkouts, dir: string, commit = "HEAD"): Promise<void> {
+  await git(crew, dir, "reset", "--hard", commit);
   await git(crew, dir, "clean", "-fd");
 }
 

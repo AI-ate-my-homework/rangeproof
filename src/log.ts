@@ -6,6 +6,13 @@ export function assertSafeId(id: string): void {
   if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`unsafe id: ${JSON.stringify(id)}`);
 }
 
+/** The id itself once checked, for values that come from the command line. */
+export function safeId(id: string): string {
+  const match = /^[A-Za-z0-9_-]+$/.exec(id);
+  if (!match) throw new Error(`unsafe id: ${JSON.stringify(id)}`);
+  return match[0];
+}
+
 /** Appends one timestamped line for a step event to <dir>/<runId>.log. */
 export function logStep(runId: string, step: string, event: string, dir = "runs"): void {
   assertSafeId(runId);

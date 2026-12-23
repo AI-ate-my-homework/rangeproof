@@ -49,6 +49,10 @@ export async function succeed(bin: string, args: string[], cwd?: string): Promis
   return stdout.trim();
 }
 
+/** Git's reason on one line, without its advice. */
+const gitReason = (stderr: string): string =>
+  stderr.split("\n").filter((line) => !line.startsWith("hint:")).join(" ").replace(/\s+/g, " ").trim();
+
 function assertBranch(branch: string): void {
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) || branch.includes("..")) {
     throw new Error(`unsafe branch name: ${JSON.stringify(branch)}`);
@@ -131,7 +135,11 @@ export function createGitHub({ owner, gitBin = "git", ghBin = "gh" }: GitHubOpti
     const sha = await git(cwd, "rev-parse", "HEAD");
     const remoteSha = async () => (await git(cwd, "ls-remote", remote, ref)).split("\t")[0];
     if ((await remoteSha()) === sha) return { status: "already-pushed" as const, sha };
-    await git(cwd, "push", remote, `${sha}:${ref}`);
+    const push = await exec(gitBin, ["-c", "core.hooksPath=/dev/null", "push", remote, `${sha}:${ref}`], cwd);
+    // The reason goes first, so a shortened log or report line still carries it.
+    if (push.code !== 0) {
+      throw new Error(`push of ${branch} failed: git said: ${gitReason(push.stderr) || "nothing"} (exit ${push.code})`);
+    }
     if ((await remoteSha()) !== sha) throw new Error(`push of ${branch} could not be confirmed`);
     return { status: "pushed" as const, sha };
   }

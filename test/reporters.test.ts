@@ -31,7 +31,7 @@ function circular(): Error {
   return Object.assign(new TypeError("context.getScope is not a function"), { actual: parent, expected: parent });
 }
 
-const runner = (stats: object) => Object.assign(new EventEmitter(), { stats });
+const runner = (stats?: object) => Object.assign(new EventEmitter(), stats && { stats });
 const mochaTest = (title: string) => ({ file: "/work/tests/a.js", fullTitle: () => title });
 
 test("the mocha reporter writes strings only, whatever the error holds", (t) => {
@@ -57,13 +57,45 @@ test("the mocha reporter writes strings only, whatever the error holds", (t) => 
   assert.match(outcome.results[1]!.stack, /^TypeError: context\.getScope/);
 });
 
-test("a mocha run that never ends is still a crash", (t) => {
-  const events = runner({ passes: 1, failures: 0 });
-  const output = printed(t, () => {
+/** One passing and one failing test, then the end of the run, as the reporter prints it. */
+function endedRun(t: TestContext, events: EventEmitter): string {
+  return printed(t, () => {
     new Mocha(events);
     events.emit("pass", mochaTest("r good"));
+    events.emit("fail", mochaTest("r bad"), new Error("boom"));
+    events.emit("end");
   });
+}
+
+test("a runner without stats, as in old mocha, is counted from its events", (t) => {
+  const output = endedRun(t, runner());
+  assert.deepEqual(JSON.parse(output).stats, { passes: 1, failures: 1 });
+  const outcome = parseReport("mocha-json", output, { rootDir: "/work", exitCode: 1 });
+  assert.ok(outcome.kind === "report", JSON.stringify(outcome));
+  assert.deepEqual(
+    outcome.results.map((result) => [result.testId, result.passed, result.message]),
+    [
+      ["tests/a.js :: r good", true, ""],
+      ["tests/a.js :: r bad", false, "boom"],
+    ],
+  );
+});
+
+test("a runner's own stats are reported, so a disagreement is still a crash", (t) => {
+  const output = endedRun(t, runner({ passes: 1, failures: 2 }));
+  assert.deepEqual(JSON.parse(output).stats, { passes: 1, failures: 2 });
   assert.equal(parseReport("mocha-json", output, { exitCode: 1 }).kind, "crash");
+});
+
+test("a mocha run that never ends is still a crash, with or without stats", (t) => {
+  for (const events of [runner({ passes: 1, failures: 0 }), runner()]) {
+    const output = printed(t, () => {
+      new Mocha(events);
+      events.emit("pass", mochaTest("r good"));
+    });
+    assert.equal(output, "");
+    assert.equal(parseReport("mocha-json", output, { exitCode: 1 }).kind, "crash");
+  }
 });
 
 test("the jest reporter leaves out failureDetails and keeps suites that did not load", (t) => {

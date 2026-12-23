@@ -23,8 +23,10 @@ module.exports = function RangeProofReporter(runner) {
     failures.push({ ...entry(test), err: { message: field(error, "message"), stack: field(error, "stack") } }),
   );
   runner.once("end", () => {
-    // Mocha's own counts, so the parser can still see a disagreement.
-    const stats = { passes: runner.stats.passes, failures: runner.stats.failures };
+    // Mocha's own counts, so the parser can still see a disagreement. Old mocha (3.2.0, say) sets
+    // runner.stats only for reporters built on its Base; there we count the events seen here.
+    const counted = runner.stats ?? { passes: passes.length, failures: failures.length };
+    const stats = { passes: counted.passes, failures: counted.failures };
     process.stdout.write(`\n${JSON.stringify({ stats, passes, failures })}\n`);
   });
 };

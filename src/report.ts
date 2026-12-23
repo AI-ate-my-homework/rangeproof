@@ -232,11 +232,15 @@ const minutes = (ms: number): string => `${(ms / 60_000).toFixed(1)} min`;
 const timeOf = (line: string): string => line.split(" ")[0]!;
 
 /** The longest time between a start or resume and the last line before the next one. */
-function longestStretch(log: string[]): string {
+export function longestStretch(log: string[]): string {
   const starts = log.flatMap((line, index) => (index === 0 || line.includes(" night - resume:") ? [index] : []));
   const stretches = starts.map((start, at) => ({ from: log[start]!, to: log[(starts[at + 1] ?? log.length) - 1]! }));
   const length = ({ from, to }: { from: string; to: string }) => stamp(to) - stamp(from);
-  const best = stretches.reduce((longest, stretch) => (length(stretch) > length(longest) ? stretch : longest));
+  const best = stretches.reduce<(typeof stretches)[number] | null>(
+    (longest, stretch) => (longest === null || length(stretch) > length(longest) ? stretch : longest),
+    null,
+  );
+  if (best === null) return "- Longest untouched stretch: unknown, there is no run log.";
   return `- Longest untouched stretch: ${minutes(length(best))}, ${timeOf(best.from)} to ${timeOf(best.to)}.`;
 }
 

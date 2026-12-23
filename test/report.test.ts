@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildReport, runTargets } from "../src/report.ts";
+import { buildReport, longestStretch, runTargets } from "../src/report.ts";
 import { openFacts } from "../src/store/facts.ts";
 import { loadTargets } from "../src/targets.ts";
 import { tempDir } from "./fakes.ts";
 
 const targets = loadTargets(fileURLToPath(new URL("./fixtures/targets.json", import.meta.url)));
+
+test("the longest stretch of an empty log is unknown", () => {
+  assert.equal(longestStretch([]), "- Longest untouched stretch: unknown, there is no run log.");
+});
 
 test("an empty night claims nothing", (t) => {
   const facts = openFacts(tempDir(t));

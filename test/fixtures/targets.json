@@ -1,0 +1,17 @@
+[
+  {
+    "name": "placeholder-target",
+    "upstreamRepo": "example-upstream/placeholder",
+    "forkRepo": "example-fork/placeholder",
+    "baseBranch": "main",
+    "commit": "0000000000000000000000000000000000000000",
+    "peerName": "eslint",
+    "baselineVersions": ["9"],
+    "newVersions": ["10"],
+    "installArgs": ["--legacy-peer-deps", "--no-audit"],
+    "extraPackages": ["typescript@5.6"],
+    "testCommand": ["node", "node_modules/mocha/bin/_mocha", "--reporter", "json"],
+    "reportFormat": "mocha-json",
+    "timeoutMs": 600000
+  }
+]

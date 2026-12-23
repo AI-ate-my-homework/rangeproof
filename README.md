@@ -46,7 +46,7 @@ export SONAR_TOKEN=...                        # optional for public projects
 The variables are read from the environment; no `.env` file is loaded. Git needs a commit identity, and `gh`
 must be able to authenticate `git` (`gh auth setup-git`).
 
-`targets.json` ships **empty**. Add one entry per package:
+`targets.json` lists the packages, one entry each:
 
 ```json
 [{
@@ -54,7 +54,6 @@ must be able to authenticate `git` (`gh auth setup-git`).
   "upstreamRepo": "someone/eslint-plugin-example",
   "forkRepo": "your-github-account/eslint-plugin-example",
   "baseBranch": "main",
-  "commit": "0000000000000000000000000000000000000000",
   "peerName": "eslint",
   "baselineVersions": ["9"],
   "newVersions": ["10"],
@@ -67,7 +66,20 @@ must be able to authenticate `git` (`gh auth setup-git`).
 }]
 ```
 
-The night uses the fork's current base commit, not `commit`. The Scout queues work when the registry's newest
+`versionPackages` installs more packages for some peer majors only, replacing an `extraPackages` entry of the
+same name: `{ "10": ["typescript@5.9"] }` is eslint 10 alone, `"9+"` is 9 and newer. The probe and the report
+list what was pinned.
+
+The base commit is read live from the fork. Without `baseBranch` the fork's default branch is read from it
+too; it is never assumed to be `main`. With `"adapter": "rule-tester"`, `shim/` is copied into the tested
+copy (never into a checkout that is committed) to convert old-format RuleTester data on ESLint 9+, and the
+report says what was converted. `"reportFormat": "exit-code"` treats a plain test script as one test.
+
+```sh
+npm run probe -- --target eslint-plugin-header   # grid and causes only: no Tirion, no GitHub writes
+```
+
+The Scout queues work when the registry's newest
 release is a newer major than the baseline; `newVersions` are tested alongside it. The fork needs a SonarQube
 Cloud project that analyses its pull requests; without `sonarProjectKey` a fix is opened but never merged.
 
@@ -110,7 +122,10 @@ It shows that restarts do not duplicate work. It does not show that the real ser
 - Package code runs only in the sandbox: network off for tests, `npm install --ignore-scripts`, home hidden,
   and never inside a git checkout we run git in.
 - Package text is untrusted. The Diagnostician has no tools; its reply must be the agreed JSON.
-- A fix that touches tests, lockfiles or peer ranges, or breaks a passing test, is rejected.
+- A fix that touches tests, lockfiles, peer ranges or the adapter, or breaks a passing test, is rejected.
+- A crash that stops a whole test file has no per-test report before the fix. Its fix is accepted when a
+  report appears, the crash is gone, the baseline fully passes and the test count is at least the baseline's.
+  What still fails after the merge is reported and queued as further fix jobs.
 - A rejected fix or failed gate goes back to Tirion once, then the job waits for a human with its evidence.
 - Both models must be `claude-sonnet-5-6`; a reply served by anything else is refused.
 

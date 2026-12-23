@@ -9,6 +9,7 @@
   "scripts": {
     "night": "node src/night.ts",
     "report": "node src/report.ts",
+    "probe": "node src/probe.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/**/*.test.ts\"",
     "plug-test": "node scripts/plug-test.ts"

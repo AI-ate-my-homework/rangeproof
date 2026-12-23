@@ -3,7 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import type { VersionClassification } from "./classify.ts";
+import { describeCounts } from "./adapter.ts";
+import type { VersionClassification, VersionRun } from "./classify.ts";
 import type { Rejection } from "./crew/fix.ts";
 import type { FixInput, GridFact } from "./crew/probe.ts";
 import { describeRun } from "./crew/runner.ts";
@@ -82,8 +83,36 @@ function fixes(input: ReportInput): string[] {
   return lines.length ? lines : ["- No pull request was opened."];
 }
 
-function otherFailures(input: ReportInput, probe: Job<ProbeInput>): string[] {
-  const versions = input.facts.get<{ versions?: VersionClassification[] }>(probe.id, "classify")?.versions ?? [];
+/** Every test run a job stored. */
+const runsOf = ({ facts }: ReportInput, { id }: Job): VersionRun[] => [
+  ...["baseline", "newer"].flatMap((key) => facts.get<GridFact>(id, key)?.runs ?? []),
+  ...[1, 2].flatMap((round) => facts.get<{ after?: VersionRun[] }>(id, `verify-${round}`)?.after ?? []),
+];
+
+/** The test adapter rewrites test-case data, so every run that used it says what it changed. */
+function adapterLines(input: ReportInput): string[] {
+  const lines = input.facts.jobs().flatMap((job) =>
+    runsOf(input, job).flatMap(({ version, adapter }) =>
+      adapter ? [`- ${job.target} ${version}: ${oneLine(describeCounts(adapter))}`] : [],
+    ),
+  );
+  return lines.length ? [...new Set(lines)] : ["- No run used the test adapter."];
+}
+
+/** Packages that one peer version was tested with and the others were not. */
+function pinLines(input: ReportInput): string[] {
+  const lines = input.facts.jobs().flatMap((job) =>
+    runsOf(input, job).flatMap(({ version, pins }) =>
+      pins ? [`- ${job.target} ${version}: pinned ${oneLine(pins.join(" "))}`] : [],
+    ),
+  );
+  return [...new Set(lines)];
+}
+
+/** A probe's classification, or what a merged fix job found still failing. */
+function otherFailures(input: ReportInput, probe: Job): string[] {
+  const key = probe.kind === "probe" ? "classify" : "followUp";
+  const versions = input.facts.get<{ versions?: VersionClassification[] }>(probe.id, key)?.versions ?? [];
   const flaky = ["baseline", "newer"].flatMap((key) => input.facts.get<GridFact>(probe.id, key)?.flaky ?? []);
   return [
     ...versions.flatMap(({ version, failures }) => {
@@ -107,7 +136,7 @@ function problems(input: ReportInput): string[] {
     const why = job.status === "queued" ? "not finished when the night ended" : job.reason;
     return [`- \`${job.id}\` ${job.status === "queued" ? "unfinished" : job.status}: ${oneLine(why)}${tried.length ? ` (rejections: ${oneLine(tried.join("; "))})` : ""}`];
   });
-  const lines = [...scoutErrors, ...jobs, ...probeJobs(input).flatMap((probe) => otherFailures(input, probe))];
+  const lines = [...scoutErrors, ...jobs, ...input.facts.jobs().flatMap((job) => otherFailures(input, job))];
   return lines.length ? lines : ["- Nothing was recorded as failed, refused or skipped."];
 }
 
@@ -167,6 +196,10 @@ export function buildReport(input: ReportInput): string {
     "",
     "## Version grid",
     ...grid(input),
+    ...pinLines(input),
+    "",
+    "## Test adapter",
+    ...adapterLines(input),
     "",
     "## Fixes",
     ...fixes(input),

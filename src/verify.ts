@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { type Cause, isTestPath, normaliseMessage, sourceFrame, tally, type VersionRun } from "./classify.ts";
+import { ADAPTER_FOLDER, COUNTS_FILE } from "./adapter.ts";
+import { type Cause, isTestPath, normaliseMessage, type RunResult, sourceFrame, tally, type VersionRun } from "./classify.ts";
 import type { TestResult } from "./reports.ts";
 
 /** One file of the fix's diff, with its contents on both sides (null: the file does not exist there). */
@@ -17,6 +18,8 @@ export interface FixEvidence {
   before: VersionRun[];
   after: VersionRun[];
   changes: FileChange[];
+  /** The supported versions, which must pass fully after a crash fix. */
+  baselineVersions: string[];
 }
 
 export type Verdict = { accepted: true } | { accepted: false; reasons: string[] };
@@ -57,6 +60,9 @@ function changeReasons(change: FileChange): string[] {
     ...paths.filter(isTestPath).map((path) => `diff touches test file ${path}`),
     ...paths.filter((path) => LOCKFILES.has(fileName(path))).map((path) => `diff touches lockfile ${path}`),
   ];
+  if (paths.some((path) => path.split("/").includes(ADAPTER_FOLDER) || fileName(path).startsWith(COUNTS_FILE))) {
+    reasons.push(`diff contains the test adapter: ${change.path}`);
+  }
   if (paths.some((path) => fileName(path) === "package.json")) reasons.push(...manifestReason(change));
   return reasons;
 }
@@ -87,10 +93,44 @@ function comparisonReasons(version: string, before: TestResult[], after: TestRes
   return reasons;
 }
 
-function versionReasons(cause: Cause, { version, result }: VersionRun, after: VersionRun[]): string[] {
+/** The targeted cause took down the whole run, so there is no per-test report to compare with. */
+const crashedOf = (cause: Cause, result: RunResult): boolean =>
+  result.kind === "crash" && normaliseMessage(result.message) === cause.message;
+
+/** The most tests any baseline run reported before the fix; 0 if none reported. */
+function baselineCount({ before, baselineVersions }: FixEvidence): number {
+  const counts = before
+    .filter((run) => baselineVersions.includes(run.version))
+    .map((run) => (run.result.kind === "report" ? run.result.results.length : 0));
+  return Math.max(0, ...counts);
+}
+
+/** Other failures are allowed here: they become separate causes after the merge. */
+function crashFixReasons(evidence: FixEvidence, version: string, results: TestResult[]): string[] {
+  const expected = baselineCount(evidence);
+  const left = results.filter((test) => !test.passed && normaliseMessage(test.message) === evidence.cause.message);
+  const reasons = left.length > 0 ? [`${version}: ${left.length} failure(s) of the targeted cause remain`] : [];
+  if (expected === 0) reasons.push(`${version}: no baseline report before the fix, cannot compare`);
+  else if (results.length < expected) reasons.push(`${version}: ${results.length} tests, the baseline has ${expected}`);
+  return reasons;
+}
+
+/** After a crash fix every supported version must pass completely. */
+function baselineReasons({ cause, before, after, baselineVersions }: FixEvidence): string[] {
+  if (!before.some((run) => crashedOf(cause, run.result))) return [];
+  return after.flatMap(({ version, result }) => {
+    if (!baselineVersions.includes(version) || result.kind !== "report") return [];
+    const failed = result.results.filter((test) => !test.passed).length;
+    return failed > 0 ? [`${version}: the baseline does not fully pass: ${failed} failure(s)`] : [];
+  });
+}
+
+function versionReasons(evidence: FixEvidence, { version, result }: VersionRun): string[] {
+  const { cause, after } = evidence;
   const fixed = after.find((run) => run.version === version)?.result;
   if (!fixed) return [`${version}: not retested after the fix`];
   if (fixed.kind !== "report") return [`${version}: after the fix: ${fixed.kind}: ${fixed.message}`];
+  if (crashedOf(cause, result)) return crashFixReasons(evidence, version, fixed.results);
   const left = remaining(cause, fixed.results);
   const reasons = left > 0 ? [`${version}: ${left} failure(s) of the targeted cause remain`] : [];
   if (result.kind !== "report") return [...reasons, `${version}: no report before the fix, cannot compare`];
@@ -99,15 +139,19 @@ function versionReasons(cause: Cause, { version, result }: VersionRun, after: Ve
 
 /** The cause must be visible before the fix, or "zero remaining" proves nothing. */
 function observed(cause: Cause, before: VersionRun[]): boolean {
-  return before.some((run) => run.result.kind === "report" && remaining(cause, run.result.results) > 0);
+  return before.some(
+    ({ result }) => crashedOf(cause, result) || (result.kind === "report" && remaining(cause, result.results) > 0),
+  );
 }
 
 /** Accepts a fix only if nothing speaks against it; otherwise returns every reason. */
-export function verifyFix({ cause, before, after, changes }: FixEvidence): Verdict {
+export function verifyFix(evidence: FixEvidence): Verdict {
+  const { cause, before, after, changes } = evidence;
   const reasons = [
     ...(changes.length === 0 ? ["the diff is empty"] : []),
     ...(observed(cause, before) ? [] : ["the targeted cause was not observed before the fix"]),
-    ...before.flatMap((run) => versionReasons(cause, run, after)),
+    ...before.flatMap((run) => versionReasons(evidence, run)),
+    ...baselineReasons(evidence),
     ...after
       .filter((run) => !before.some((old) => old.version === run.version))
       .map((run) => `${run.version}: no run before the fix, cannot compare`),

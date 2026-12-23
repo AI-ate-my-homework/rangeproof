@@ -15,6 +15,9 @@ import { openFacts } from "../src/store/facts.ts";
 
 type Check = (name: string, ok: boolean, detail?: string) => void;
 
+// Only a limit on waiting for an observed state, so it is far above what a loaded machine needs.
+const LIMIT_MS = 10 * 60_000;
+
 const root = fileURLToPath(new URL("..", import.meta.url));
 const FORK_URL = "https://github.com/me/rp-fixture.git";
 const FIXED = `const peer = require("rp-peer");\nexports.greet = (name) => (peer.greet || peer.hello)(name);\n`;
@@ -45,7 +48,9 @@ const fs = require("node:fs");
 const cp = require("node:child_process");
 const args = process.argv.slice(2);
 const dir = ${JSON.stringify(dir)};
-const hang = (name) => { fs.writeFileSync(dir + "/" + name + ".hung", String(process.pid)); setInterval(() => {}, 1000); };
+// Renamed into place: the test must never see the marker before the pid is in it.
+const hang = (name) => { const marker = dir + "/" + name + ".hung";
+  fs.writeFileSync(marker + ".tmp", String(process.pid)); fs.renameSync(marker + ".tmp", marker); setInterval(() => {}, 1000); };
 const once = (name) => !fs.existsSync(dir + "/" + name + ".hung");
 const note = (name, line) => fs.appendFileSync(dir + "/" + name, line + "\\n");
 `;
@@ -68,7 +73,20 @@ const cwd = args[args.indexOf("--cd") + 1];
 note("tirion.launches", fs.readFileSync(cwd + "/lib/index.js", "utf8").includes("half") ? "dirty" : "clean");
 const again = args[args.indexOf("--prompt") + 1].includes("previous attempt was rejected");
 if (again) note("tirion.sent-back", args[args.indexOf("--prompt") + 1].includes("SonarQube") ? "sonar" : "other");
-if (once("fix")) { fs.writeFileSync(cwd + "/lib/index.js", "half an edit"); hang("fix"); }
+// The night records this process just after starting it. Killed before that, a restart could not find it.
+const recorded = () => { try {
+  return JSON.parse(fs.readFileSync(args[args.indexOf("--result-file") + 1] + ".child.json", "utf8")).pid === process.pid;
+} catch { return false; } };
+if (once("fix")) {
+  fs.writeFileSync(cwd + "/lib/index.js", "half an edit");
+  const deadline = Date.now() + ${LIMIT_MS};
+  const poll = () => {
+    if (recorded()) hang("fix");
+    else if (Date.now() < deadline) setTimeout(poll, 25);
+    else process.exit(1);
+  };
+  poll();
+}
 else {
   fs.writeFileSync(cwd + "/lib/index.js", ${JSON.stringify(FIXED)} + (again ? "// second attempt\\n" : ""));
   const usage = { input_tokens: 1, output_tokens: 1, estimated_usd_micros: 10000,
@@ -173,11 +191,11 @@ function registryServer(tarballs: Map<string, Buffer>): Server {
   });
 }
 
-/** Never answers its first request (the "gate" kill) unless told not to; then reports `status` for the pushed head. */
+/** Answers nothing until `gate.released` exists (the "gate" kill); then reports `status` for the pushed head. */
 function sonarServer(dir: string, bare: string, status: "OK" | "ERROR"): Server {
   return createServer((request, response) => {
-    const marker = join(dir, "gate.hung");
-    if (!existsSync(marker)) return void writeFileSync(marker, "");
+    // Retries of a timed-out request hang too, so the night cannot pass the gate before the test kills it.
+    if (!existsSync(join(dir, "gate.released"))) return void writeFileSync(join(dir, "gate.hung"), "");
     const head = git(bare, "for-each-ref", "--format=%(objectname)", "refs/heads/rangeproof");
     const url = request.url!;
     let body: object = { pullRequests: [{ key: "1", commit: { sha: head } }] };
@@ -188,7 +206,8 @@ function sonarServer(dir: string, bare: string, status: "OK" | "ERROR"): Server 
 }
 
 async function waitFor(path: string, child: ChildProcess, output: () => string): Promise<void> {
-  for (let i = 0; i < 2400; i++) {
+  const deadline = Date.now() + LIMIT_MS;
+  while (Date.now() < deadline) {
     if (existsSync(path)) return;
     if (child.exitCode !== null || child.signalCode !== null) break;
     await sleep(50);
@@ -198,7 +217,8 @@ async function waitFor(path: string, child: ChildProcess, output: () => string):
 
 function starter(dir: string, args: string[], env: NodeJS.ProcessEnv) {
   return () => {
-    const child = spawn(process.execPath, [join(root, "src", "night.ts"), ...args], { cwd: root, env });
+    const limit = { timeout: LIMIT_MS, killSignal: "SIGKILL" as const };
+    const child = spawn(process.execPath, [join(root, "src", "night.ts"), ...args], { cwd: root, env, ...limit });
     let output = "";
     child.stdout.on("data", (chunk) => (output += chunk));
     child.stderr.on("data", (chunk) => (output += chunk));
@@ -266,7 +286,7 @@ async function setup(dir: string, scenario: Scenario, servers: Server[], running
   const logDir = join(resolve(root, "state", "plug-test", `crew-${Date.now()}-${process.pid}`), "runs");
   const state = join(dir, "state");
   const { bare, gitFake, tirion, claude, gh } = fakeTools(dir);
-  if (!scenario.kills) for (const step of ["fix", "push", "gate"]) writeFileSync(join(dir, `${step}.hung`), "0");
+  if (!scenario.kills) for (const marker of ["fix.hung", "push.hung", "gate.released"]) writeFileSync(join(dir, marker), "0");
   const registry = registryServer(packPeers(dir));
   const sonar = sonarServer(dir, bare, scenario.gate);
   servers.push(registry, sonar);
@@ -276,7 +296,7 @@ async function setup(dir: string, scenario: Scenario, servers: Server[], running
     name: "fixture", upstreamRepo: "someone/rp-fixture", forkRepo: "me/rp-fixture", baseBranch: "main",
     commit: git(bare, "rev-parse", "main"), peerName: "rp-peer", baselineVersions: ["1.0.0"], newVersions: ["2.0.0"],
     installArgs: ["--no-audit", "--no-fund", "--no-package-lock"], extraPackages: [], testCommand: ["node", "test/run.js"],
-    reportFormat: "mocha-json", timeoutMs: 60_000, ...(scenario.sonarProject ? { sonarProjectKey: "me_rp-fixture" } : {}),
+    reportFormat: "mocha-json", timeoutMs: LIMIT_MS, ...(scenario.sonarProject ? { sonarProjectKey: "me_rp-fixture" } : {}),
   };
   writeFileSync(join(dir, "targets.json"), JSON.stringify([target]));
   const env = {
@@ -285,7 +305,8 @@ async function setup(dir: string, scenario: Scenario, servers: Server[], running
     RANGEPROOF_REGISTRY_URL: registryUrl, SONAR_TOKEN: "",
   };
   const paths = ["--state-dir", state, "--log-dir", logDir, "--targets", join(dir, "targets.json")];
-  const launch = starter(dir, ["--run-id", "crew-plug", "--hours", "0.2", "--exit-when-idle", ...paths], env);
+  // All restarts share one deadline, so it must outlast every one of them on a slow machine.
+  const launch = starter(dir, ["--run-id", "crew-plug", "--hours", "2", "--exit-when-idle", ...paths], env);
   const start = () => {
     const night = launch();
     running.push(night.child);
@@ -313,6 +334,7 @@ async function killTest(check: Check, crew: Awaited<ReturnType<typeof setup>>): 
       night.child.kill("SIGKILL");
       const [, signal] = await night.closed;
       check(`crew: night SIGKILLed during ${step}`, signal === "SIGKILL");
+      if (step === "gate") writeFileSync(join(dir, "gate.released"), "");
     }
     await finish(check, crew, "crew: the restarted night finishes");
 

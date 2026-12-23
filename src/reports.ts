@@ -257,7 +257,9 @@ function relativise(value: string, rootDir: string | undefined): string {
 
 function crash(reason: string, output: string, options: ReportOptions): ReportOutcome {
   const all = relativise(`${options.stderr ?? ""}\n${output}`.replace(ANSI, ""), options.rootDir).trim();
-  const message = /^.*(?:Error|Exception)\b.*$/m.exec(all)?.[0].trim() ?? reason;
+  // A line that starts with the error's name beats one that merely mentions it, as "throw new TypeError(" does.
+  const line = /^(?:[A-Z]\w*)?(?:Error|Exception)\b.*$/m.exec(all) ?? /^.*(?:Error|Exception)\b.*$/m.exec(all);
+  const message = line?.[0].trim() ?? reason;
   const from = Math.max(all.indexOf(message), 0);
   return { kind: "crash", reason, message, stack: all.slice(from, from + EXCERPT) };
 }

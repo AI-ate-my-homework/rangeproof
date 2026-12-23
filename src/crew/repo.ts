@@ -1,31 +1,47 @@
 // Checkouts of our forks. Package code is never run inside a git checkout, only in copies of one.
-import { cpSync, existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { succeed } from "../github.ts";
-import type { Target } from "../targets.ts";
+import { isTestPath } from "../classify.ts";
+import { isBranchName, type Target } from "../targets.ts";
 import type { FileChange } from "../verify.ts";
-import type { Crew } from "./context.ts";
 
-function git(crew: Crew, cwd: string | undefined, ...args: string[]): Promise<string> {
+/** What a checkout needs of a Crew, so the read-only probe can use one without a budget or a facts store. */
+export interface Checkouts {
+  runDir: string;
+  config: { owner: string; gitBin?: string };
+}
+
+function git(crew: Checkouts, cwd: string | undefined, ...args: string[]): Promise<string> {
   return succeed(crew.config.gitBin ?? "git", ["-c", "core.hooksPath=/dev/null", ...args], cwd);
 }
 
-function forkUrl(crew: Crew, { forkRepo }: Target): string {
+function forkUrl(crew: Checkouts, { forkRepo }: Target): string {
   if (forkRepo.split("/")[0]!.toLowerCase() !== crew.config.owner.toLowerCase()) {
     throw new Error(`refusing fork not owned by ${crew.config.owner}: ${forkRepo}`);
   }
   return `https://github.com/${forkRepo}.git`;
 }
 
+/** The configured base branch, or else the one the fork's HEAD names; throws rather than guess. */
+export async function forkBranch(crew: Checkouts, target: Target): Promise<string> {
+  if (target.baseBranch !== undefined) return target.baseBranch;
+  const listing = await git(crew, undefined, "ls-remote", "--symref", forkUrl(crew, target), "HEAD");
+  const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(listing)?.[1];
+  if (!branch || !isBranchName(branch)) throw new Error(`cannot tell the default branch of ${target.forkRepo}`);
+  return branch;
+}
+
 /** The fork's current base commit. */
-export async function forkHead(crew: Crew, target: Target): Promise<string> {
-  const line = await git(crew, undefined, "ls-remote", forkUrl(crew, target), `refs/heads/${target.baseBranch}`);
+export async function forkHead(crew: Checkouts, target: Target): Promise<string> {
+  const branch = await forkBranch(crew, target);
+  const line = await git(crew, undefined, "ls-remote", forkUrl(crew, target), `refs/heads/${branch}`);
   const sha = line.split("\t")[0] ?? "";
-  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`no branch ${target.baseBranch} on ${target.forkRepo}`);
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`no branch ${branch} on ${target.forkRepo}`);
   return sha;
 }
 
-export async function ensureClone(crew: Crew, target: Target, sha: string): Promise<string> {
+export async function ensureClone(crew: Checkouts, target: Target, sha: string): Promise<string> {
   const dir = resolve(crew.runDir, "repos", target.name);
   if (!existsSync(dir)) {
     const partial = `${dir}.partial`;
@@ -34,12 +50,12 @@ export async function ensureClone(crew: Crew, target: Target, sha: string): Prom
     renameSync(partial, dir);
   }
   const known = await git(crew, dir, "cat-file", "-e", `${sha}^{commit}`).then(() => true, () => false);
-  if (!known) await git(crew, dir, "fetch", "origin", target.baseBranch);
+  if (!known) await git(crew, dir, "fetch", "origin", await forkBranch(crew, target));
   return dir;
 }
 
 /** A read-only checkout of one commit. A half-made one is made again. */
-export async function ensureSnapshot(crew: Crew, target: Target, sha: string): Promise<string> {
+export async function ensureSnapshot(crew: Checkouts, target: Target, sha: string): Promise<string> {
   const repo = await ensureClone(crew, target, sha);
   const dir = resolve(crew.runDir, "snapshots", `${target.name}-${sha.slice(0, 12)}`);
   if (existsSync(`${dir}.ready`)) return dir;
@@ -59,8 +75,18 @@ export function copyTree(from: string, to: string): void {
   cpSync(from, to, { recursive: true, verbatimSymlinks: true, filter: (path) => basename(path) !== ".git" });
 }
 
+/** The package's own source files, relative to `root`; symlinks and tests are left out. */
+export function listSourceFiles(root: string, folder = ""): string[] {
+  return readdirSync(join(root, folder), { withFileTypes: true }).flatMap((entry) => {
+    const path = folder ? `${folder}/${entry.name}` : entry.name;
+    if (entry.name === "node_modules" || entry.name.startsWith(".")) return [];
+    if (entry.isDirectory()) return listSourceFiles(root, path);
+    return entry.isFile() && /\.[cm]?[jt]sx?$/.test(path) && !isTestPath(path) ? [path] : [];
+  });
+}
+
 /** Drops uncommitted edits, so a new Tirion run never starts from another run's half-made ones. */
-export async function resetWorktree(crew: Crew, dir: string): Promise<void> {
+export async function resetWorktree(crew: Checkouts, dir: string): Promise<void> {
   await git(crew, dir, "reset", "--hard", "HEAD");
   await git(crew, dir, "clean", "-fd");
 }
@@ -73,7 +99,7 @@ function content(path: string): string | null {
 }
 
 /** Everything the worktree changes relative to base, committed or not. */
-export async function changesSince(crew: Crew, dir: string, base: string): Promise<FileChange[]> {
+export async function changesSince(crew: Checkouts, dir: string, base: string): Promise<FileChange[]> {
   await git(crew, dir, "add", "--all");
   const names = await git(crew, dir, "diff", "--cached", "--name-only", "--no-renames", "-z", base);
   const changes: FileChange[] = [];

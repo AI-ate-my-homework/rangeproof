@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runJob } from "../src/runJob.ts";
 import type { JobContext } from "../src/steps.ts";
 
@@ -21,6 +23,18 @@ test("a finished job returns its saved outcome without running again", async (t)
   const before = log(context);
   assert.deepEqual(await runJob(context, { slowMs: 50 }), { ...first, action: "return" });
   assert.equal(log(context), before);
+});
+
+test("the CLI rejects a --slow-ms that is not a delay, before running anything", (t) => {
+  const context = job(t);
+  const script = fileURLToPath(new URL("../src/runJob.ts", import.meta.url));
+  for (const value of ["", "0", "1.5", "soon", "1e3", "2147483648"]) {
+    const args = [script, context.jobId, "--state-dir", context.stateDir, "--log-dir", context.logDir, `--slow-ms=${value}`];
+    const run = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.notEqual(run.status, 0, value);
+    assert.match(run.stderr, /--slow-ms must be/, value);
+  }
+  assert.equal(existsSync(context.stateDir), false);
 });
 
 test("a failed job is not restarted", async (t) => {

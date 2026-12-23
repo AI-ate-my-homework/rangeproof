@@ -8,6 +8,7 @@ if (!output || !ms) throw new Error("usage: slowChild.ts <output-file> <millisec
 
 // Work starts only after the parent has saved our pid. If it dies first, stdin closes empty.
 if ((await text(process.stdin)) === "go") {
+  writeOnce(`${output}.started`, "started\n"); // lets an observer tell "working" from "waiting for go"
   await sleep(Number(ms));
   writeOnce(output, "done\n");
 }

@@ -21,6 +21,7 @@ const good: FixEvidence = {
   before: [run("9", pass("a"), pass("b")), run("10", broken("a"), pass("b"))],
   after: [run("9", pass("a"), pass("b")), run("10", pass("a"), pass("b"))],
   changes: [source],
+  baselineVersions: ["9"],
 };
 
 function reasons(evidence: Partial<FixEvidence>): string {
@@ -74,6 +75,41 @@ test("the diff may not touch tests, lockfiles or the peer range", () => {
   }
   const bump = { path: "package.json", before: manifest("^9", "1"), after: manifest("^9", "2") };
   assert.deepEqual(verifyFix({ ...good, changes: [source, bump] }), { accepted: true });
+});
+
+const crashed = (version: string): VersionRun => ({
+  version,
+  result: { kind: "crash", reason: "no report", message: "TypeError: Rule must be an object with a `create` method", stack: "" },
+});
+const noCreate = "Rule must be an object with a `create` method";
+const crashFix: FixEvidence = {
+  cause: { message: noCreate, frame: { file: "lib/rules/a.js", line: 0 }, count: 1, testIds: [""], versions: ["10"] },
+  before: [run("8", pass("a"), pass("b")), crashed("10")],
+  after: [run("8", pass("a"), pass("b")), run("10", pass("a"), { ...broken("b"), message: "other" })],
+  changes: [source],
+  baselineVersions: ["8"],
+};
+
+test("a crash fix is accepted once every crashed version reports, even with other failures", () => {
+  assert.deepEqual(verifyFix(crashFix), { accepted: true });
+});
+
+test("a crash fix needs the crash gone, a full baseline and at least its test count", () => {
+  const refused = (after: VersionRun[], expected: RegExp) => {
+    const verdict = verifyFix({ ...crashFix, after });
+    assert.match(verdict.accepted ? "" : verdict.reasons.join("\n"), expected);
+  };
+  const [eight, ten] = crashFix.after as [VersionRun, VersionRun];
+  refused([eight, crashed("10")], /after the fix: crash/);
+  refused([eight, run("10", pass("a"))], /1 tests, the baseline has 2/);
+  refused([eight, run("10", pass("a"), { ...broken("b"), message: noCreate })], /targeted cause remain/);
+  refused([run("8", pass("a"), broken("b")), ten], /baseline does not fully pass/);
+});
+
+test("the adapter is never part of a fix", () => {
+  for (const path of [".rp-shim/rule-tester-adapter.cjs", ".rp-counts.json"]) {
+    assert.match(reasons({ changes: [source, { path, before: null, after: "x" }] }), /test adapter/);
+  }
 });
 
 test("every reason is returned", () => {

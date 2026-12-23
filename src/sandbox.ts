@@ -20,9 +20,9 @@ export type SandboxResult =
   | { kind: "timeout" }
   | { kind: "sandbox-error"; message: string };
 
-/** Runs third-party code with the network off. */
-export function runTest(options: SandboxOptions & { command: string[] }): Promise<SandboxResult> {
-  return run(options, options.command, false);
+/** Runs third-party code with the network off; `env` is added to the sandbox's clean environment. */
+export function runTest(options: SandboxOptions & { command: string[]; env?: Record<string, string> }): Promise<SandboxResult> {
+  return run(options, options.command, false, options.env);
 }
 
 /** The only networked run: `npm install`, always with --ignore-scripts. */
@@ -72,11 +72,11 @@ function runFolderArgs(network: boolean): string[] {
   return contains("/run", resolver) ? [...args, "--ro-bind", resolver, resolver] : args;
 }
 
-function bwrapArgs(target: string, command: string[], network: boolean): string[] {
+function bwrapArgs(target: string, command: string[], network: boolean, extra: Record<string, string>): string[] {
   const nodeRoot = dirname(dirname(realpathSync(process.execPath)));
   const hidden = hiddenFolders();
   if (hidden.some((folder) => contains(nodeRoot, folder))) throw new Error(`Node folder ${nodeRoot} would expose the home`);
-  const env = { PATH: `${join(nodeRoot, "bin")}:/usr/bin:/bin`, HOME: "/tmp/h", CI: "1" };
+  const env = { ...extra, PATH: `${join(nodeRoot, "bin")}:/usr/bin:/bin`, HOME: "/tmp/h", CI: "1" };
   return [
     ...["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--dir", "/tmp/h"],
     ...runFolderArgs(network),
@@ -130,10 +130,15 @@ function spawnSandbox(args: string[], options: SandboxOptions): Promise<SandboxR
   });
 }
 
-async function run(options: SandboxOptions, command: string[], network: boolean): Promise<SandboxResult> {
+async function run(
+  options: SandboxOptions,
+  command: string[],
+  network: boolean,
+  env: Record<string, string> = {},
+): Promise<SandboxResult> {
   try {
     if (command.length === 0) throw new Error("empty command");
-    return await spawnSandbox(bwrapArgs(checkedTargetDir(options), command, network), options);
+    return await spawnSandbox(bwrapArgs(checkedTargetDir(options), command, network, env), options);
   } catch (error) {
     return { kind: "sandbox-error", message: (error as Error).message };
   }

@@ -15,6 +15,12 @@ const logDir = join(base, "runs");
 const jobDir = join(base, jobId);
 const logFile = join(logDir, `${jobId}.log`);
 const childFile = join(jobDir, "child.json");
+const startedFile = join(jobDir, "slowWork.done.started");
+// Only a limit on waiting for an observed state, so it is far above what a loaded machine needs.
+const LIMIT_MS = 5 * 60_000;
+// The first child must still be working whenever the restart gets to it; the restarted one only has to finish.
+const FIRST_SLOW_MS = 4 * LIMIT_MS;
+const RESTART_SLOW_MS = 250;
 mkdirSync(base, { recursive: true });
 
 let failures = 0;
@@ -42,11 +48,12 @@ function strayChildren(): number[] {
     });
 }
 
-function startJob(): { child: ChildProcess; done: Promise<{ code: number | null; output: string }> } {
+function startJob(slowMs: number): { child: ChildProcess; done: Promise<{ code: number | null; output: string }> } {
+  const paths = ["--state-dir", base, "--log-dir", logDir];
   const child = spawn(
     process.execPath,
-    [join(root, "src", "runJob.ts"), jobId, "--state-dir", base, "--log-dir", logDir],
-    { cwd: root, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, killSignal: "SIGKILL" },
+    [join(root, "src", "runJob.ts"), jobId, ...paths, "--slow-ms", String(slowMs)],
+    { cwd: root, stdio: ["ignore", "pipe", "pipe"], timeout: LIMIT_MS, killSignal: "SIGKILL" },
   );
   let output = "";
   child.stdout!.on("data", (data) => (output += data));
@@ -57,22 +64,23 @@ function startJob(): { child: ChildProcess; done: Promise<{ code: number | null;
 
 let first: ChildRecord | undefined;
 try {
-  const run1 = startJob();
-  const deadline = Date.now() + 15_000;
-  while (!existsSync(childFile) && run1.child.exitCode === null && Date.now() < deadline) await sleep(25);
-  if (!existsSync(childFile)) {
+  const run1 = startJob(FIRST_SLOW_MS);
+  const deadline = Date.now() + LIMIT_MS;
+  // The marker appears once the child is recorded and has been told to go.
+  const exited = () => run1.child.exitCode !== null || run1.child.signalCode !== null;
+  while (!existsSync(startedFile) && !exited() && Date.now() < deadline) await sleep(25);
+  if (existsSync(childFile)) first = JSON.parse(read(childFile)) as ChildRecord;
+  if (!first || !existsSync(startedFile)) {
     run1.child.kill("SIGKILL");
     throw new Error(`slowWork never started: ${(await run1.done).output}`);
   }
-  first = JSON.parse(read(childFile)) as ChildRecord;
-  await sleep(1000);
   const runningAtKill = alive(first) && !existsSync(join(jobDir, "slowWork.done"));
   run1.child.kill("SIGKILL");
   await run1.done;
   check("job process was SIGKILLed while slowWork was running", runningAtKill && run1.child.signalCode === "SIGKILL");
   check("slowWork child outlived the killed job", alive(first), `pid ${first.pid}`);
 
-  const run2 = await startJob().done;
+  const run2 = await startJob(RESTART_SLOW_MS).done;
   console.log(`second start: ${run2.output}`);
   check(
     "second start resumed the job and succeeded",
@@ -96,7 +104,7 @@ try {
   check("no leftover child is alive", !alive(first) && !alive(second) && strays.length === 0, `strays: ${strays.length}`);
 
   const before = [read(logFile), read(childFile), readdirSync(jobDir).sort().join()].join("\n");
-  const run3 = await startJob().done;
+  const run3 = await startJob(RESTART_SLOW_MS).done;
   console.log(`third start: ${run3.output}`);
   const after = [read(logFile), read(childFile), readdirSync(jobDir).sort().join()].join("\n");
   check(

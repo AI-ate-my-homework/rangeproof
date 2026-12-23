@@ -43,18 +43,28 @@ export async function runJob(job: JobContext, options: { slowMs?: number } = {})
   }
 }
 
-// CLI: node src/runJob.ts <job-id> [--state-dir state] [--log-dir runs]
+/** undefined keeps the step's default; anything but a delay a timer can hold is an error. */
+function slowMsOf(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const ms = Number(value);
+  if (!(/^\d+$/.test(value) && ms > 0 && ms <= 2 ** 31 - 1)) throw new Error("--slow-ms must be a whole number of milliseconds");
+  return ms;
+}
+
+// CLI: node src/runJob.ts <job-id> [--state-dir state] [--log-dir runs] [--slow-ms 5000]
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       "state-dir": { type: "string", default: "state" },
       "log-dir": { type: "string", default: "runs" },
+      "slow-ms": { type: "string" },
     },
   });
   const [jobId] = positionals;
-  if (!jobId) throw new Error("usage: node src/runJob.ts <job-id> [--state-dir dir] [--log-dir dir]");
-  const result = await runJob({ jobId, stateDir: values["state-dir"], logDir: values["log-dir"] });
+  if (!jobId) throw new Error("usage: node src/runJob.ts <job-id> [--state-dir dir] [--log-dir dir] [--slow-ms ms]");
+  const job = { jobId, stateDir: values["state-dir"], logDir: values["log-dir"] };
+  const result = await runJob(job, { slowMs: slowMsOf(values["slow-ms"]) });
   console.log(JSON.stringify(result));
   if (result.status !== "succeeded") process.exitCode = 1;
 }

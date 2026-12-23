@@ -92,7 +92,50 @@ test("an unusable or absent baseline gives unknown", () => {
   assert.equal(classify([run("9", pass("a"))], []).kind, "unknown");
 });
 
+const harnessOnly = "    at assertRule (node_modules/eslint/lib/rule-tester/rule-tester.js:1:1)";
+const files = ["lib/rules/a.js", "lib/rules/b.js", "tests/lib/rules/a.js", "lib/index.js"];
+
+test("rule breaks are traced to the tested rule's file when no frame is the package's", () => {
+  const functionStyle = "Rule must be an object with a `create` method";
+  const noSchema = 'ESLint configuration in rule-tester is invalid: Key "rules": Key "rule-to-test/b":\n\tValue ["x"] should NOT have more than 0 items.';
+  const result = classify(
+    [run("9", pass("t.js :: a valid x"), pass("other"), pass("t.js :: zzz"))],
+    [run("10", fail("t.js :: a valid x", functionStyle, harnessOnly), fail("other", noSchema, harnessOnly), fail("t.js :: zzz", functionStyle, harnessOnly))],
+    files,
+  );
+  assert.ok(result.kind === "classified");
+  assert.deepEqual(result.versions[0]!.failures.map((f) => [f.category, f.frame?.file]), [
+    ["source-break", "lib/rules/a.js"],
+    ["source-break", "lib/rules/b.js"],
+    ["unknown", undefined],
+  ]);
+  assert.equal(result.causes.length, 2);
+});
+
+test("a rule break that crashes the run is a source break only when the rule is identified", () => {
+  const crashed = (message: string): VersionRun => ({ version: "10", result: { kind: "crash", reason: "r", message, stack: harnessOnly } });
+  const named = classify([run("9", pass("a"))], [crashed("AssertionError: Rule a must be an object with a `create` method")], files);
+  const unnamed = classify([run("9", pass("a"))], [crashed("TypeError: Rule must be an object with a `create` method")], files);
+  assert.ok(named.kind === "classified" && unnamed.kind === "classified");
+  assert.deepEqual([named.versions[0]!.status, named.causes[0]?.frame], ["crash", { file: "lib/rules/a.js", line: 0 }]);
+  assert.deepEqual([unnamed.versions[0]!.failures[0]!.category, unnamed.causes], ["crash", []]);
+});
+
+test("every removed context API is a source break in the package's frame", () => {
+  const messages = [
+    "getSourceCode", "getFilename", "getPhysicalFilename", "getScope", "getAncestors",
+    "getDeclaredVariables", "markVariableAsUsed", "getCwd", "isSpaceBetweenTokens",
+  ].map((name) => `context.${name} is not a function`);
+  messages.push("Cannot destructure property 'program' of 'context.parserServices' as it is undefined.");
+  const { versions } = classified(
+    [run("9", ...messages.map(pass))],
+    [run("10", ...messages.map((message) => fail(message, message, own(5))))],
+  );
+  assert.deepEqual(versions[0]!.failures.map((f) => f.category), messages.map(() => "source-break"));
+});
+
 test("source frames exclude tests, dependencies and node internals", () => {
+  assert.deepEqual(sourceFrame("    at run (shim/rule-tester-convert.cjs:1:1)\n    at f (lib/a.js:2:1)"), { file: "lib/a.js", line: 2 });
   assert.deepEqual(sourceFrame("    at node:internal/x:1:1\n    at ./lib/a.js:3:4"), { file: "lib/a.js", line: 3 });
   assert.equal(sourceFrame("    at f (/elsewhere/a.js:1:1)\n    at g (lib/a.js:1:1)"), undefined);
   for (const path of ["tests/a.js", "__tests__/x-test.js", "a.spec.ts", "src/test.js"]) assert.ok(isTestPath(path), path);

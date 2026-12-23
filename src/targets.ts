@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { assertSafeId } from "./log.ts";
+import { parseReport, type ReportOptions, type ReportOutcome } from "./reports.ts";
 
 export type ReportFormat = "mocha-json" | "tap" | "jest-json";
+/** "exit-code": a plain script with no per-test report. */
+export type TargetReport = ReportFormat | "exit-code";
 
 export interface Target {
   name: string;
@@ -18,11 +21,13 @@ export interface Target {
   /** Exact `name@version` specs installed next to the peer. */
   extraPackages: string[];
   testCommand: string[];
-  reportFormat: ReportFormat;
+  reportFormat: TargetReport;
   timeoutMs: number;
+  /** Preload shim/rule-tester-adapter.cjs for tests written in the eslintrc RuleTester format. */
+  adapter?: "rule-tester";
 }
 
-export const REPORT_FORMATS: readonly ReportFormat[] = ["mocha-json", "tap", "jest-json"];
+export const REPORT_FORMATS: readonly TargetReport[] = ["mocha-json", "tap", "jest-json", "exit-code"];
 
 /** npm flags a target may add. An allowlist, so nothing can undo --ignore-scripts or swallow it. */
 export const ALLOWED_INSTALL_ARGS: readonly string[] = [
@@ -88,6 +93,7 @@ const FIELDS: Record<keyof Target, [Check, string]> = {
     (value) => Number.isInteger(value) && (value as number) > 0 && (value as number) <= MAX_TIMEOUT_MS,
     `an integer from 1 to ${MAX_TIMEOUT_MS}`,
   ],
+  adapter: [(value) => value === undefined || value === "rule-tester", "\"rule-tester\", or absent"],
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -126,6 +132,29 @@ export function parseTargets(value: unknown): Target[] {
   });
   if (errors.length > 0) throw new Error(`invalid targets:\n${errors.join("\n")}`);
   return value as Target[];
+}
+
+const SCRIPT_TEST = "test script";
+const ERROR_LINE = /^[A-Za-z]*(?:Error|Exception)\b.*$/m;
+
+/** The whole script is one test; a run without an exit code is a crash. */
+function exitCodeReport(output: string, { stderr = "", exitCode, rootDir }: ReportOptions): ReportOutcome {
+  let all = `${stderr}\n${output}`.replace(/\u001b\[[0-9;]*m/g, "").trim();
+  if (rootDir) {
+    const root = rootDir.endsWith("/") ? rootDir : `${rootDir}/`;
+    all = all.replaceAll(`file://${root}`, "").replaceAll(root, "");
+  }
+  if (exitCode === 0) return { kind: "report", results: [{ testId: SCRIPT_TEST, passed: true, message: "", stack: "" }] };
+  const error = ERROR_LINE.exec(all);
+  const message = error?.[0].trim() ?? `exit code ${exitCode}`;
+  const stack = error ? all.slice(error.index, error.index + 8000) : all.slice(-8000);
+  if (exitCode === undefined) return { kind: "crash", reason: "the test script did not exit", message, stack };
+  return { kind: "report", results: [{ testId: SCRIPT_TEST, passed: false, message, stack }] };
+}
+
+/** Reads a test run in the target's report format. */
+export function parseTestRun(format: TargetReport, output: string, options: ReportOptions = {}): ReportOutcome {
+  return format === "exit-code" ? exitCodeReport(output, options) : parseReport(format, output, options);
 }
 
 export function loadTargets(path: string): Target[] {

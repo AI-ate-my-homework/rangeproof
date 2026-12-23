@@ -14,10 +14,13 @@ export interface Failure {
   category: Category;
   message: string;
   stack: string;
+  /** Where the package's source is at fault; set for source breaks. */
+  frame?: Frame;
 }
 
 export interface Frame {
   file: string;
+  /** 0 when only the file is known, from the tested rule. */
   line: number;
 }
 
@@ -61,6 +64,19 @@ const REMOVED_API = [
   /\bClass extends value undefined\b/,
 ];
 
+/** Breaks of the rule itself, which the tested rule can attribute when no frame does. */
+const RULE_BREAKS = [
+  /\bRule\b.* must be an object with a `create` method|\bfunction-style rules (?:are )?(?:no longer|not) supported\b/i,
+  // A rule without meta.schema accepts no options.
+  /Key "rules": Key "[^"]+":\s*Value [\s\S]*should NOT have more than 0 items/,
+  /\b(?:getSourceCode|getFilename|getPhysicalFilename|getScope|getAncestors|getDeclaredVariables|markVariableAsUsed|getCwd|isSpaceBetweenTokens)\b.* is not a function\b/,
+  /Cannot read propert(?:y|ies) .*\bparserServices\b|\bparserServices\b.*\b(?:is undefined|is not)\b/,
+];
+
+const SHIM_FRAME = /(?:^|\/)rule-tester-(?:adapter|convert)\.cjs$/;
+const RULE_FILE = /(?:^|\/)rules\/(.+?)(?:\/index)?\.[cm]?[jt]s$/;
+const NAMED_RULE = /(?:rule '|Key "rules": Key "|^(?:\w*Error[^:]*: )?Rule (?!must ))([^'"\s]+)/;
+
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|__mocks__|specs?|fixtures|__fixtures__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)tests?\.[cm]?[jt]sx?$/;
 
 export const isTestPath = (path: string): boolean => TEST_PATH.test(path);
@@ -77,7 +93,7 @@ export function sourceFrame(stack: string): Frame | undefined {
     const match = FRAME.exec(line);
     if (!match) continue;
     const [, file = "", number] = match;
-    if (file.startsWith("node:") || isTestPath(file)) continue;
+    if (file.startsWith("node:") || isTestPath(file) || SHIM_FRAME.test(file)) continue;
     const outside = file.startsWith("/") || file.startsWith("<") || /(?:^|\/)node_modules\//.test(file);
     return outside ? undefined : { file: file.replace(/^\.\//, ""), line: Number(number) };
   }
@@ -93,12 +109,34 @@ export function normaliseMessage(message: string): string {
     .trim();
 }
 
-function categorise(message: string, stack: string): Category {
-  const normalised = normaliseMessage(message);
+/** The one rule file named by the error, or else by the test title; never a guess between two. */
+function testedRule(testId: string, message: string, sourceFiles: string[]): Frame | undefined {
+  const named = NAMED_RULE.exec(message)?.[1]?.replace(/^(?:rule-to-test\/|(?:.*\/)?rules\/)/, "");
+  const title = testId.slice(testId.indexOf(" :: ") < 0 ? 0 : testId.indexOf(" :: ") + 4);
+  const tested = (name: string) =>
+    named === undefined ? title === name || title.startsWith(`${name} `) : named === name;
+  const files = sourceFiles.filter((file) => {
+    const name = RULE_FILE.exec(file)?.[1];
+    return name !== undefined && !isTestPath(file) && tested(name);
+  });
+  return files.length === 1 ? { file: files[0]!, line: 0 } : undefined;
+}
+
+/** The place in the package's source to blame, if the failure is a source break. */
+function breakFrame(testId: string, message: string, stack: string, sourceFiles: string[]): Frame | undefined {
+  const ruleBreak = RULE_BREAKS.some((pattern) => pattern.test(message));
+  if (!ruleBreak && !REMOVED_API.some((pattern) => pattern.test(message))) return undefined;
+  return sourceFrame(stack) ?? (ruleBreak ? testedRule(testId, message, sourceFiles) : undefined);
+}
+
+function categorise(testId: string, message: string, stack: string, sourceFiles: string[]): Failure {
+  const failure = { testId, message, stack };
   const fromHarness = stack === "" || HARNESS_FRAME.test(stack);
-  if (fromHarness && HARNESS_MESSAGES.some((pattern) => pattern.test(normalised))) return "test-tooling";
-  const removed = REMOVED_API.some((pattern) => pattern.test(message));
-  return removed && sourceFrame(stack) ? "source-break" : "unknown";
+  if (fromHarness && HARNESS_MESSAGES.some((pattern) => pattern.test(normaliseMessage(message)))) {
+    return { ...failure, category: "test-tooling" };
+  }
+  const frame = breakFrame(testId, message, stack, sourceFiles);
+  return frame ? { ...failure, category: "source-break", frame } : { ...failure, category: "unknown" };
 }
 
 /** Passing and failing counts per test id; ids may repeat within a run. */
@@ -144,14 +182,21 @@ function newFailures(results: TestResult[], known: Baseline): TestResult[] {
   return unmatched.filter((test) => left.get(test.testId)?.pop() === undefined);
 }
 
-function classifyVersion({ version, result }: VersionRun, baseline: Baseline): VersionClassification {
+/** A run with no report. A rule break can crash the whole run, when the test file loads. */
+function runFailure(result: Exclude<RunResult, { kind: "report" }>, sourceFiles: string[]): Failure {
+  const { kind, message } = result;
+  const stack = result.kind === "crash" ? result.stack : "";
+  const frame = kind === "crash" ? breakFrame("", message, stack, sourceFiles) : undefined;
+  const failure = { testId: "", message, stack };
+  return frame ? { ...failure, category: "source-break", frame } : { ...failure, category: kind };
+}
+
+function classifyVersion({ version, result }: VersionRun, baseline: Baseline, sourceFiles: string[]): VersionClassification {
   if (result.kind !== "report") {
-    const stack = result.kind === "crash" ? result.stack : "";
-    const failure = { testId: "", category: result.kind, message: result.message, stack };
-    return { version, status: result.kind, failures: [failure], missing: [] };
+    return { version, status: result.kind, failures: [runFailure(result, sourceFiles)], missing: [] };
   }
   const failures = newFailures(result.results, baseline)
-    .map(({ testId, message, stack }) => ({ testId, category: categorise(message, stack), message, stack }));
+    .map(({ testId, message, stack }) => categorise(testId, message, stack, sourceFiles));
   const present = tally(result.results);
   const missing = [...baseline.runs]
     .filter(([testId, runs]) => runs > (present.get(testId)?.passed ?? 0) + (present.get(testId)?.failed ?? 0))
@@ -161,7 +206,7 @@ function classifyVersion({ version, result }: VersionRun, baseline: Baseline): V
 }
 
 function addToCause(causes: Map<string, Cause>, version: string, failure: Failure): void {
-  const frame = sourceFrame(failure.stack)!;
+  const frame = failure.frame!;
   const message = normaliseMessage(failure.message);
   const key = JSON.stringify([message, frame.file, frame.line]);
   const cause = causes.get(key) ?? { message, frame, count: 0, testIds: [], versions: [] };
@@ -181,7 +226,8 @@ function groupCauses(versions: VersionClassification[]): Cause[] {
   return [...causes.values()].sort((a, b) => b.count - a.count);
 }
 
-export function classify(baseline: VersionRun[], newer: VersionRun[]): Classification {
+/** `sourceFiles` (package-relative paths) lets a rule break be traced to the tested rule's file. */
+export function classify(baseline: VersionRun[], newer: VersionRun[], sourceFiles: string[] = []): Classification {
   if (baseline.length === 0 || newer.length === 0) {
     return { kind: "unknown", reason: "need at least one baseline run and one new-version run" };
   }
@@ -190,6 +236,6 @@ export function classify(baseline: VersionRun[], newer: VersionRun[]): Classific
     if (result.kind !== "report") return { kind: "unknown", reason: `baseline ${version}: ${result.kind}: ${result.message}` };
     readBaseline(result.results, known);
   }
-  const versions = newer.map((run) => classifyVersion(run, known));
+  const versions = newer.map((run) => classifyVersion(run, known, sourceFiles));
   return { kind: "classified", preExisting: [...known.failures.keys()], versions, causes: groupCauses(versions) };
 }

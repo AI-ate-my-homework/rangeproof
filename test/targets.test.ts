@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { isPackageSpec, loadTargets, parseTargets, type Target } from "../src/targets.ts";
+import { isPackageSpec, loadTargets, parseTargets, parseTestRun, type Target } from "../src/targets.ts";
 
 const path = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 const fixture = () => loadTargets(path("./fixtures/targets.json"))[0]!;
@@ -26,6 +26,7 @@ test("every invalid field is reported", () => {
     testCommand: "npm test",
     reportFormat: "junit",
     timeoutMs: 0,
+    adapter: "jest",
   };
   for (const [field, value] of Object.entries(bad)) {
     assert.throws(() => parseTargets([{ ...fixture(), [field]: value }]), new RegExp(`${field} must be`), field);
@@ -41,6 +42,24 @@ test("missing, unknown, duplicate and conflicting entries are rejected", () => {
   assert.throws(() => parseTargets([{ ...fixture(), newVersions: ["9"] }]), /must not repeat/);
   assert.throws(() => parseTargets({}), /must be an array/);
   assert.throws(() => parseTargets([null]), /must be an object/);
+});
+
+test("the adapter and exit-code format are accepted", () => {
+  assert.equal(parseTargets([{ ...fixture(), adapter: "rule-tester", reportFormat: "exit-code" }]).length, 1);
+});
+
+test("an exit-code script is one test that keeps its error and stack", () => {
+  const stderr = "/work/t/lib/a.js:3\n  throw new TypeError('x');\n  ^\n\nTypeError: x is not a function\n    at f (/work/t/lib/a.js:3:9)";
+  const failed = parseTestRun("exit-code", "", { stderr, exitCode: 1, rootDir: "/work/t" });
+  assert.deepEqual(failed, {
+    kind: "report",
+    results: [
+      { testId: "test script", passed: false, message: "TypeError: x is not a function", stack: "TypeError: x is not a function\n    at f (lib/a.js:3:9)" },
+    ],
+  });
+  const passed = parseTestRun("exit-code", "ok", { exitCode: 0 });
+  assert.ok(passed.kind === "report" && passed.results[0]!.passed);
+  assert.equal(parseTestRun("exit-code", "ok").kind, "crash");
 });
 
 test("package specs are registry name@version only", () => {

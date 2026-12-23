@@ -58,7 +58,7 @@ async function testOnce(target: Target, tree: string, out: string, useAdapter: b
 
 const failed = (result: RunResult): boolean => result.kind !== "report" || result.results.some((test) => !test.passed);
 
-async function install(target: Target, tree: string, out: string, version: string): Promise<RunResult | undefined> {
+export async function install(target: Target, tree: string, out: string, version: string): Promise<RunResult | undefined> {
   const files = { targetDir: tree, timeoutMs: target.timeoutMs, stdoutFile: `${out}.stdout`, stderrFile: `${out}.stderr` };
   const packages = [`${target.peerName}@${version}`, ...packagesFor(target, version)];
   const result = ran(await runInstall({ ...files, installArgs: target.installArgs, packages }));
@@ -66,6 +66,10 @@ async function install(target: Target, tree: string, out: string, version: strin
   if (result.exitCode !== 0) return { kind: "install-failure", message: tail(files.stderrFile) };
   return undefined;
 }
+
+/** One test run of an installed tree, through the adapter where this peer version needs it. */
+export const testInstalled = (target: Target, tree: string, out: string, version: string): Promise<TestRun> =>
+  testOnce(target, tree, out, adapted(target, version));
 
 async function runVersion(target: Target, source: string, dir: string, version: string) {
   mkdirSync(dir, { recursive: true });

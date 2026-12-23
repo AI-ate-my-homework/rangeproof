@@ -8,6 +8,7 @@ import { type Crew, type CrewConfig, openCrew } from "./crew/context.ts";
 import { runFix } from "./crew/fix.ts";
 import { type FixInput, runProbe } from "./crew/probe.ts";
 import { type ProbeInput, scout } from "./crew/scout.ts";
+import { queueSweeps, runSweep, type SweepInput } from "./crew/sweep.ts";
 import { assertSafeId } from "./log.ts";
 import { acquireLock } from "./lock.ts";
 import { RetryLater } from "./retry.ts";
@@ -26,7 +27,17 @@ const MAX_ERRORS = 3;
 const MAX_DELAY_MS = 30 * 60_000;
 
 function runJob(crew: Crew, job: Job): Promise<void> {
+  if (job.kind === "sweep") return runSweep(crew, job as Job<SweepInput>);
   return job.kind === "probe" ? runProbe(crew, job as Job<ProbeInput>) : runFix(crew, job as Job<FixInput>);
+}
+
+/** The next job; an empty queue asks the Scout, and only then for range sweeps. */
+async function nextJob(crew: Crew): Promise<Job | undefined> {
+  const queued = crew.facts.next();
+  if (queued) return queued;
+  await scout(crew);
+  if (!crew.facts.next()) await queueSweeps(crew);
+  return crew.facts.next();
 }
 
 /** Runs one job and returns how long to wait before the next; a failure never leaves this function. */
@@ -56,11 +67,7 @@ async function loop(crew: Crew, options: NightOptions, deadline: number, stop: A
   await scout(crew);
   while (Date.now() < deadline) {
     stop.throwIfAborted();
-    let job = crew.facts.next();
-    if (!job) {
-      await scout(crew);
-      job = crew.facts.next();
-    }
+    const job = await nextJob(crew);
     if (job) {
       await pause(await work(crew, job, options.retryDelayMs));
     } else {
@@ -93,7 +100,7 @@ function status(crew: Crew): string {
   const jobs = crew.facts.jobs();
   const queued = jobs.filter((job) => job.status === "queued");
   const spent = crew.budget.spentTonight();
-  return `jobs ${jobs.length - queued.length}/${jobs.length} done, now ${queued[0]?.id ?? "idle"}, tirion ${spent.runs} run(s) ~$${spent.usd.toFixed(2)}`;
+  return `jobs ${jobs.length - queued.length}/${jobs.length} done, now ${crew.facts.next()?.id ?? "idle"}, tirion ${spent.runs} run(s) ~$${spent.usd.toFixed(2)}`;
 }
 
 /** Returns false when another night holds the lock. */

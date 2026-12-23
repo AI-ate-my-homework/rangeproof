@@ -155,10 +155,10 @@ process.exitCode = failures.length;
   git(dir, "clone", "-q", "--bare", seed, bare);
 }
 
-/** Packs rp-peer 1.0.0 (has hello) and 2.0.0 (renamed it to greet). */
+/** Packs rp-peer 1.0.0 and 1.1.0 (have hello) and 2.0.0 (renamed it to greet). 1.1.0 is only swept. */
 function packPeers(dir: string): Map<string, Buffer> {
   return new Map(
-    [["1.0.0", "hello"], ["2.0.0", "greet"]].map(([version, name]) => {
+    [["1.0.0", "hello"], ["1.1.0", "hello"], ["2.0.0", "greet"]].map(([version, name]) => {
       const source = join(dir, `peer-${version}`);
       files(source, {
         "package.json": JSON.stringify({ name: "rp-peer", version }),
@@ -176,9 +176,12 @@ async function listen(server: Server): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
-function registryServer(tarballs: Map<string, Buffer>): Server {
+/** The first request for 1.1.0 is never answered and leaves `sweep.hung`: the "sweep" kill. */
+function registryServer(dir: string, tarballs: Map<string, Buffer>): Server {
+  const marker = join(dir, "sweep.hung");
   return createServer((request, response) => {
     const tarball = /rp-peer-([\d.]+)\.tgz$/.exec(request.url!);
+    if (tarball?.[1] === "1.1.0" && !existsSync(marker)) return void writeFileSync(marker, "");
     if (tarball) return void response.end(tarballs.get(tarball[1]!));
     if (request.url !== "/rp-peer") return void response.writeHead(404).end("{}");
     const host = `http://${request.headers.host}`;
@@ -246,7 +249,7 @@ function outcome(dir: string, bare: string, state: string) {
 }
 
 interface Scenario {
-  /** Hang once at fix, push and gate so the test can kill the night there. */
+  /** Hang once at fix, push, gate and mid-sweep so the test can kill the night there. */
   kills: boolean;
   gate: "OK" | "ERROR";
   sonarProject: boolean;
@@ -287,8 +290,8 @@ async function setup(dir: string, scenario: Scenario, servers: Server[], running
   const logDir = join(resolve(root, "state", "plug-test", `crew-${Date.now()}-${process.pid}`), "runs");
   const state = join(dir, "state");
   const { bare, gitFake, tirion, claude, gh } = fakeTools(dir);
-  if (!scenario.kills) for (const marker of ["fix.hung", "push.hung", "gate.released"]) writeFileSync(join(dir, marker), "0");
-  const registry = registryServer(packPeers(dir));
+  if (!scenario.kills) for (const marker of ["fix.hung", "push.hung", "gate.released", "sweep.hung"]) writeFileSync(join(dir, marker), "0");
+  const registry = registryServer(dir, packPeers(dir));
   const sonar = sonarServer(dir, bare, scenario.gate);
   servers.push(registry, sonar);
   const registryUrl = await listen(registry);
@@ -318,7 +321,8 @@ async function setup(dir: string, scenario: Scenario, servers: Server[], running
     execFileSync(process.execPath, args, { cwd: root, env, stdio: "pipe" });
     return readFileSync(join(logDir, "crew-plug-report.md"), "utf8");
   };
-  return { dir, bare, state, logDir, start, report };
+  const log = () => lines(join(logDir, "crew-plug.log"));
+  return { dir, bare, state, logDir, start, report, log };
 }
 
 async function finish(check: Check, { start }: Awaited<ReturnType<typeof setup>>, name: string): Promise<void> {
@@ -329,7 +333,7 @@ async function finish(check: Check, { start }: Awaited<ReturnType<typeof setup>>
 
 async function killTest(check: Check, crew: Awaited<ReturnType<typeof setup>>): Promise<void> {
     const { dir, bare, state, logDir, start } = crew;
-    for (const step of ["fix", "push", "gate"]) {
+    for (const step of ["fix", "push", "gate", "sweep"]) {
       const night = start();
       await waitFor(join(dir, `${step}.hung`), night.child, night.output);
       night.child.kill("SIGKILL");
@@ -355,11 +359,15 @@ async function killTest(check: Check, crew: Awaited<ReturnType<typeof setup>>): 
     await finish(check, crew, "crew: one more start exits cleanly");
     check("crew: one more start does no new work", JSON.stringify(outcome(dir, bare, state)) === JSON.stringify(got));
 
+    const swept = crew.log().flatMap((line) => / sweep-\S+ (v\d+_\d+_\d+): (?!already done)/.exec(line)?.[1] ?? []);
+    check("crew: the killed sweep tested each release exactly once", swept.join() === "v2_0_0,v1_1_0,v1_0_0", swept.join());
+
     const report = crew.report();
     check(
       "crew: the report states the merge, the kills and that fakes were used",
-      /1 fix\(es\) merged/.test(report) && report.split("killed without a stop line").length === 4 && report.includes("substitute tools"),
+      /1 fix\(es\) merged/.test(report) && report.split("killed without a stop line").length === 5 && report.includes("substitute tools"),
     );
+    check("crew: the report states the swept range", report.includes("Proven range: 1.0.0 to 2.0.0"));
     console.log(`log and report: ${logDir}`);
 }
 

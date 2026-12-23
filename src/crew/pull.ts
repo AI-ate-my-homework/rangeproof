@@ -4,7 +4,7 @@ import type { VersionRun } from "../classify.ts";
 import type { Job } from "../store/facts.ts";
 import type { Target } from "../targets.ts";
 import type { Crew } from "./context.ts";
-import type { FixInput, GridFact } from "./probe.ts";
+import { describeSites, type FixInput, type GridFact } from "./probe.ts";
 import { describeRun } from "./runner.ts";
 
 /** Third-party text as one inert code span. */
@@ -45,8 +45,11 @@ export function pullBody(crew: Crew, job: Job<FixInput>, target: Target, round: 
   return [
     `RangeProof job ${job.id}, run id \`${crew.config.runId}\`.`,
     "",
-    `Failure on ${target.peerName} ${version}: ${quoted(cause.message)} in ${quoted(cause.frame.file)}.`,
+    `Failure on ${target.peerName} ${version}: ${quoted(cause.api)}: ${quoted(cause.message)}.`,
     author(crew, job.id, round),
+    "",
+    "## Places",
+    ...describeSites(cause).map((place) => `- ${quoted(place)}`),
     "",
     "## Version grid",
     ...grid(target.peerName, before, after),

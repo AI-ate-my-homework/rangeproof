@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { describeCounts } from "./adapter.ts";
 import { type Classification, classify, type VersionClassification, type VersionRun } from "./classify.ts";
+import { describeSites } from "./crew/probe.ts";
 import { type Checkouts, ensureSnapshot, forkHead, listSourceFiles } from "./crew/repo.ts";
 import { describeRun, runGrid } from "./crew/runner.ts";
 import { loadTargets, type Target } from "./targets.ts";
@@ -32,8 +33,7 @@ function versionLines({ version, status, failures, missing }: VersionClassificat
 export function describeClassification(result: Classification): string[] {
   if (result.kind === "unknown") return [`classification: unknown: ${result.reason}`];
   const causes = result.causes.map(
-    ({ message, frame, count, versions }) =>
-      `  ${count}x on ${versions.join(", ")}: ${message} at ${frame.file}:${frame.line}`,
+    (cause) => `  ${cause.count}x on ${cause.versions.join(", ")}: ${cause.api} at ${describeSites(cause).join(", ")}`,
   );
   return [
     `pre-existing baseline failures: ${result.preExisting.length}`,

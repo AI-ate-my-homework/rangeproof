@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { ADAPTER_FOLDER, COUNTS_FILE } from "./adapter.ts";
-import { type Cause, isTestPath, normaliseMessage, type RunResult, sourceFrame, tally, type VersionRun } from "./classify.ts";
+import { apiOf, type Cause, isTestPath, type RunResult, sourceFrame, tally, type VersionRun } from "./classify.ts";
 import type { TestResult } from "./reports.ts";
 
 /** One file of the fix's diff, with its contents on both sides (null: the file does not exist there). */
@@ -67,14 +67,18 @@ function changeReasons(change: FileChange): string[] {
   return reasons;
 }
 
-/** Failures of the targeted cause; line numbers are ignored because the fix moves lines. */
+/**
+ * Failures of the targeted API at any of its places; line numbers are ignored because the fix moves
+ * lines. A test that now fails on something else was failing already, and is left to a follow-up job.
+ */
 function remaining(cause: Cause, results: TestResult[]): number {
   const tests = new Set(cause.testIds);
+  const files = new Set(cause.sites.map((site) => site.file));
   return results.filter(
     (test) =>
       !test.passed &&
-      normaliseMessage(test.message) === cause.message &&
-      (tests.has(test.testId) || sourceFrame(test.stack)?.file === cause.frame.file),
+      apiOf(test.message) === cause.api &&
+      (tests.has(test.testId) || files.has(sourceFrame(test.stack)?.file ?? "")),
   ).length;
 }
 
@@ -95,7 +99,7 @@ function comparisonReasons(version: string, before: TestResult[], after: TestRes
 
 /** The targeted cause took down the whole run, so there is no per-test report to compare with. */
 const crashedOf = (cause: Cause, result: RunResult): boolean =>
-  result.kind === "crash" && normaliseMessage(result.message) === cause.message;
+  result.kind === "crash" && apiOf(result.message) === cause.api;
 
 /** The most tests any baseline run reported before the fix; 0 if none reported. */
 function baselineCount({ before, baselineVersions }: FixEvidence): number {
@@ -108,7 +112,7 @@ function baselineCount({ before, baselineVersions }: FixEvidence): number {
 /** Other failures are allowed here: they become separate causes after the merge. */
 function crashFixReasons(evidence: FixEvidence, version: string, results: TestResult[]): string[] {
   const expected = baselineCount(evidence);
-  const left = results.filter((test) => !test.passed && normaliseMessage(test.message) === evidence.cause.message);
+  const left = results.filter((test) => !test.passed && apiOf(test.message) === evidence.cause.api);
   const reasons = left.length > 0 ? [`${version}: ${left.length} failure(s) of the targeted cause remain`] : [];
   if (expected === 0) reasons.push(`${version}: no baseline report before the fix, cannot compare`);
   else if (results.length < expected) reasons.push(`${version}: ${results.length} tests, the baseline has ${expected}`);

@@ -29,10 +29,21 @@ export interface Frame {
   line: number;
 }
 
-/** One root cause: a normalised message raised from one place in the package's source. */
+/** One place in the package's source, and how many failures are raised there. */
+export interface Site extends Frame {
+  count: number;
+}
+
+/** One thing to fix: a removed API, or else one crash message, at every place it is raised. */
 export interface Cause {
+  /** The removed API's name, or else the normalised message. */
+  api: string;
+  /** The first normalised message seen for it. */
   message: string;
+  /** The place with the most failures. */
   frame: Frame;
+  /** Every place, most failures first. */
+  sites: Site[];
   /** Failures across all new versions. */
   count: number;
   testIds: string[];
@@ -70,6 +81,19 @@ const REMOVED_API = [
   /\bis not defined by "exports"|\bERR_PACKAGE_PATH_NOT_EXPORTED\b/,
   /\bCannot find module '[^'./][^']*'/,
   /\bClass extends value undefined\b/,
+  // Members of context.parserServices, which eslint 9 moved to sourceCode. Only the package's frame is blamed.
+  /Cannot read propert(?:y|ies) of undefined \(reading '(?:esTreeNodeToTSNodeMap|tsNodeToESTreeNodeMap|hasFullTypeInformation)'\)/,
+];
+
+/** Removed APIs, under whichever message each one shows up with. */
+const API_NAMES: [RegExp, (match: RegExpExecArray) => string][] = [
+  [
+    /\b(getSourceCode|getFilename|getPhysicalFilename|getScope|getAncestors|getDeclaredVariables|markVariableAsUsed|getCwd|isSpaceBetweenTokens|getComments|getJSDocComment)\b.* is not a function\b/,
+    (match) => match[1]!,
+  ],
+  [/\bparserServices\b|\(reading '(?:esTreeNodeToTSNodeMap|tsNodeToESTreeNodeMap|hasFullTypeInformation)'\)/, () => "context.parserServices"],
+  [/Key "rules": Key "[^"]+":\s*Value [\s\S]*should NOT have more than 0 items/, () => "meta.schema"],
+  [/\bfunction-style rules\b|^Rule (?!must )?.*must be an object with a `create` method/i, () => "function-style rules"],
 ];
 
 /** Breaks of the rule itself, which the tested rule can attribute when no frame does. */
@@ -117,6 +141,17 @@ export function normaliseMessage(message: string): string {
     .replace(/^Rule (?!must )\S+ must be an object/, "Rule must be an object")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** What a failure is about, so that every place it happens is fixed by one job. */
+export function apiOf(message: string): string {
+  const text = normaliseMessage(message);
+  for (const [pattern, name] of API_NAMES) {
+    // The schema message names its rule only after the first line.
+    const match = pattern.exec(text) ?? pattern.exec(message);
+    if (match) return name(match);
+  }
+  return text;
 }
 
 /** The one rule file named by the error, or else by the test title; never a guess between two. */
@@ -240,13 +275,20 @@ function classifyVersion({ version, result }: VersionRun, baseline: Baseline, so
 
 function addToCause(causes: Map<string, Cause>, version: string, failure: Failure): void {
   const frame = failure.frame!;
-  const message = normaliseMessage(failure.message);
-  const key = JSON.stringify([message, frame.file, frame.line]);
-  const cause = causes.get(key) ?? { message, frame, count: 0, testIds: [], versions: [] };
+  const api = apiOf(failure.message);
+  const cause = causes.get(api) ??
+    { api, message: normaliseMessage(failure.message), frame, sites: [], count: 0, testIds: [], versions: [] };
+  addSite(cause.sites, frame);
   cause.count++;
   if (!cause.testIds.includes(failure.testId)) cause.testIds.push(failure.testId);
   if (!cause.versions.includes(version)) cause.versions.push(version);
-  causes.set(key, cause);
+  causes.set(api, cause);
+}
+
+function addSite(sites: Site[], { file, line }: Frame): void {
+  const site = sites.find((entry) => entry.file === file && entry.line === line);
+  if (site) site.count++;
+  else sites.push({ file, line, count: 1 });
 }
 
 function groupCauses(versions: VersionClassification[]): Cause[] {
@@ -255,6 +297,10 @@ function groupCauses(versions: VersionClassification[]): Cause[] {
     for (const failure of failures) {
       if (failure.category === "source-break") addToCause(causes, version, failure);
     }
+  }
+  for (const cause of causes.values()) {
+    cause.sites.sort((a, b) => b.count - a.count || a.file.localeCompare(b.file) || a.line - b.line);
+    cause.frame = { file: cause.sites[0]!.file, line: cause.sites[0]!.line };
   }
   return [...causes.values()].sort((a, b) => b.count - a.count);
 }

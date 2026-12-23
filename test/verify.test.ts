@@ -13,7 +13,16 @@ const broken = (testId: string, line = 5): TestResult => ({
   stack: `TypeError: ${message}\n    at f (lib/a.js:${line}:1)`,
 });
 const run = (version: string, ...results: TestResult[]): VersionRun => ({ version, result: { kind: "report", results } });
-const cause: Cause = { message, frame: { file: "lib/a.js", line: 5 }, count: 1, testIds: ["a"], versions: ["10"] };
+const causeAt = (api: string, file: string, line: number, testIds: string[]): Cause => ({
+  api,
+  message: api,
+  frame: { file, line },
+  sites: [{ file, line, count: 1 }],
+  count: 1,
+  testIds,
+  versions: ["10"],
+});
+const cause: Cause = causeAt(message, "lib/a.js", 5, ["a"]);
 const source: FileChange = { path: "lib/a.js", before: "old", after: "new" };
 
 const good: FixEvidence = {
@@ -83,7 +92,7 @@ const crashed = (version: string): VersionRun => ({
 });
 const noCreate = "Rule must be an object with a `create` method";
 const crashFix: FixEvidence = {
-  cause: { message: noCreate, frame: { file: "lib/rules/a.js", line: 0 }, count: 1, testIds: [""], versions: ["10"] },
+  cause: causeAt("function-style rules", "lib/rules/a.js", 0, [""]),
   before: [run("8", pass("a"), pass("b")), crashed("10")],
   after: [run("8", pass("a"), pass("b")), run("10", pass("a"), { ...broken("b"), message: "other" })],
   changes: [source],
@@ -110,6 +119,28 @@ test("the adapter is never part of a fix", () => {
   for (const path of [".rp-shim/rule-tester-adapter.cjs", ".rp-counts.json"]) {
     assert.match(reasons({ changes: [source, { path, before: null, after: "x" }] }), /test adapter/);
   }
+});
+
+test("a group needs zero failures at every place; the next error there is left for later", () => {
+  const at = (testId: string, file: string, error = "context.getScope is not a function"): TestResult => ({
+    testId,
+    passed: false,
+    message: error,
+    stack: `TypeError: ${error}\n    at f (${file}:1:1)`,
+  });
+  const group: Cause = {
+    ...causeAt("getScope", "lib/a.js", 1, ["a", "b"]),
+    sites: [{ file: "lib/a.js", line: 1, count: 1 }, { file: "lib/b.js", line: 1, count: 1 }],
+  };
+  const evidence: FixEvidence = {
+    ...good,
+    cause: group,
+    before: [run("9", pass("a"), pass("b")), run("10", at("a", "lib/a.js"), at("b", "lib/b.js"))],
+  };
+  const exposed = at("b", "lib/b.js", "context.getSourceCode is not a function");
+  assert.deepEqual(verifyFix({ ...evidence, after: afterTen(pass("a"), exposed) }), { accepted: true });
+  const half = verifyFix({ ...evidence, after: afterTen(pass("a"), at("b", "lib/b.js")) });
+  assert.match(half.accepted ? "" : half.reasons.join(), /1 failure\(s\) of the targeted cause remain/);
 });
 
 test("every reason is returned", () => {

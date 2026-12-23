@@ -45,7 +45,7 @@ export async function runOnce(agent: "scout" | "reporter", run: () => Promise<vo
 }
 
 /** Throws what a step threw. An interrupted thread resumes; a finished or failed one starts over. */
-export async function runThread(crew: Crew, job: Job, steps: Step[]): Promise<void> {
+export async function runThread(crew: Crew, job: Job, steps: Step[], threadId = job.id): Promise<void> {
   let failure: unknown;
   const toToolStep = (step: Step) =>
     workflowStep(step.name, `${step.agent}_${step.name}`, `${job.kind} step ${step.name}`, () =>
@@ -57,7 +57,7 @@ export async function runThread(crew: Crew, job: Job, steps: Step[]): Promise<vo
   const workflow = defineWorkflow({ id: `rangeproof-${job.kind}`, name: `rangeproof ${job.kind}`, steps: steps.map(toToolStep) });
   const { store, checkpointer } = await openJobStore(crew.runDir);
   try {
-    const run = await createCrewApp().runWorkflow(workflow, {}, { threadId: job.id, checkpointer });
+    const run = await createCrewApp().runWorkflow(workflow, {}, { threadId, checkpointer });
     if (run.status !== "succeeded") throw failure ?? new Error(`workflow ${run.status}`);
   } finally {
     store.close();

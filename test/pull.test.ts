@@ -14,7 +14,7 @@ const run = (version: string, passed: boolean, adapter?: VersionRun["adapter"]):
   ...(adapter ? { adapter } : {}),
 });
 const counts = { eslintVersions: ["10.0.0"], converted: { env: 2 }, unconverted: {} };
-const input = { version: "10", base: "b", probeId: "p", causeKey: "k", cause: { message: "x `y` is not a function", frame: { file: "lib/a.js", line: 1 }, count: 1, testIds: ["t"], versions: ["10"] } };
+const input = { version: "10", base: "b", probeId: "p", causeKey: "k", cause: { api: "x `y`", message: "x `y` is not a function", frame: { file: "lib/a.js", line: 1 }, sites: [{ file: "lib/a.js", line: 1, count: 3 }], count: 3, testIds: ["t"], versions: ["10"] } };
 const job = { id: "j", kind: "fix", target: "pkg", input, status: "queued", reason: "" } as unknown as Job<FixInput>;
 const target = { peerName: "eslint" } as Target;
 
@@ -34,6 +34,7 @@ test("the body shows the stored grid, counts, author and run id", (t) => {
   assert.match(body, /eslint 10, after the fix: `converted: env 2/);
   assert.match(body, /written by Tirion with claude-sonnet-5-6\./);
   assert.match(body, /`x 'y' is not a function`/);
+  assert.match(body, /- `lib\/a\.js:1 \(3 failures\)`/);
 });
 
 test("what was not stored is not claimed", (t) => {

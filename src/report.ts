@@ -10,6 +10,8 @@ import type { FixInput, GridFact } from "./crew/probe.ts";
 import { describeRun } from "./crew/runner.ts";
 import type { ProbeInput } from "./crew/scout.ts";
 import { runOnce } from "./crew/steps.ts";
+import { type SweepInput, sweptResult } from "./crew/sweep.ts";
+import { sweepSection } from "./sweepReport.ts";
 import { createBudget } from "./budget.ts";
 import { assertSafeId } from "./log.ts";
 import { type Facts, type Job, openFacts } from "./store/facts.ts";
@@ -83,10 +85,19 @@ function fixes(input: ReportInput): string[] {
   return lines.length ? lines : ["- No pull request was opened."];
 }
 
+type Tested = Pick<VersionRun, "version" | "adapter" | "pins">;
+
+/** What a sweep stored about each release it tested. */
+function sweptOf({ facts }: ReportInput, job: Job): Tested[] {
+  if (job.kind !== "sweep") return [];
+  return (job.input as SweepInput).releases.flatMap(({ version }) => sweptResult({ facts }, job.id, version)?.final ?? []);
+}
+
 /** Every test run a job stored. */
-const runsOf = ({ facts }: ReportInput, { id }: Job): VersionRun[] => [
-  ...["baseline", "newer"].flatMap((key) => facts.get<GridFact>(id, key)?.runs ?? []),
-  ...[1, 2].flatMap((round) => facts.get<{ after?: VersionRun[] }>(id, `verify-${round}`)?.after ?? []),
+const runsOf = (input: ReportInput, job: Job): Tested[] => [
+  ...["baseline", "newer"].flatMap((key) => input.facts.get<GridFact>(job.id, key)?.runs ?? []),
+  ...[1, 2].flatMap((round) => input.facts.get<{ after?: VersionRun[] }>(job.id, `verify-${round}`)?.after ?? []),
+  ...sweptOf(input, job),
 ];
 
 /** The test adapter rewrites test-case data, so every run that used it says what it changed. */
@@ -206,6 +217,8 @@ export function buildReport(input: ReportInput): string {
     "## Fixes",
     ...fixes(input),
     "",
+    "## Range sweep",
+    ...sweepSection(input.facts, input.targets),
     "## Failed, refused or skipped",
     ...problems(input),
     "",

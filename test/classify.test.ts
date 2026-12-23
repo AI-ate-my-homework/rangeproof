@@ -24,7 +24,7 @@ function classified(baseline: VersionRun[], newer: VersionRun[]) {
   return result;
 }
 
-test("source breaks are grouped by message and own frame", () => {
+test("source breaks are grouped by removed API or message, listing every place", () => {
   const ids = ["a", "b", "c"];
   const { causes, versions } = classified(
     [run("9", ...ids.map(pass))],
@@ -32,9 +32,22 @@ test("source breaks are grouped by message and own frame", () => {
   );
   assert.deepEqual(versions[0]!.failures.map((f) => f.category), ["source-break", "source-break", "source-break"]);
   assert.deepEqual(
-    causes.map((c) => [c.message, c.frame.line, c.count, c.testIds]),
-    [[removed, 5, 2, ["a", "b"]], [removed, 9, 1, ["c"]]],
+    causes.map((c) => [c.api, c.message, c.frame.line, c.count, c.testIds]),
+    [["getSourceCode", removed, 5, 3, ["a", "b", "c"]]],
   );
+  assert.deepEqual(causes[0]!.sites, [{ file: "lib/rules/a.js", line: 5, count: 2 }, { file: "lib/rules/a.js", line: 9, count: 1 }]);
+});
+
+test("reading a parserServices member of undefined is the package's break, only where its frame shows it", () => {
+  const lost = "Cannot read properties of undefined (reading 'esTreeNodeToTSNodeMap')";
+  const stack = `TypeError: ${lost}\n    at define (lib/util/handler.js:19:46)\n    at Object.create (lib/rules/a.js:36:16)`;
+  const outside = `TypeError: ${lost}\n    at f (node_modules/x/i.js:1:1)`;
+  const { versions, causes } = classified(
+    [run("8", pass("a"), pass("b"))],
+    [run("10", fail("a", `Error while loading rule 'r': ${lost}`, stack), fail("b", lost, outside))],
+  );
+  assert.deepEqual(versions[0]!.failures.map((f) => f.category), ["source-break", "unknown"]);
+  assert.deepEqual(causes.map((c) => [c.api, c.frame]), [["context.parserServices", { file: "lib/util/handler.js", line: 19 }]]);
 });
 
 test("baseline failures are pre-existing and never breaks", () => {

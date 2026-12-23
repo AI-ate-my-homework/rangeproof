@@ -29,10 +29,17 @@ const ROLES = {
 
 const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
 
+/** The reply without a surrounding code fence. */
+function unfenced(text: string): string {
+  let body = text.trim();
+  if (body.startsWith("```")) body = body.slice(body.startsWith("```json") ? 7 : 3);
+  if (body.endsWith("```")) body = body.slice(0, -3);
+  return body.trim();
+}
+
 /** Throws unless the reply is exactly the agreed JSON. */
 export function parseDiagnosis(text: string): Diagnosis {
-  const body = text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
-  const value = JSON.parse(body) as Partial<Diagnosis> | null;
+  const value = JSON.parse(unfenced(text)) as Partial<Diagnosis> | null;
   const { decision, reason, brief } = value ?? {};
   if (decision !== "fix" && decision !== "skip") throw new Error("diagnosis has no fix or skip decision");
   if (!isText(reason, 2000) || !reason.trim()) throw new Error("diagnosis has no reason");

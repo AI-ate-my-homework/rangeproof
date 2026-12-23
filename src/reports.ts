@@ -60,7 +60,7 @@ function parseObject(text: string): Json | undefined {
 
 /** Finds the single JSON report among other output. */
 function findReport(output: string, isReport: (value: Json) => boolean): Json {
-  const start = /^\{|\{(?="(?:stats|num[A-Za-z]+)":)/gm;
+  const start = /(?:^\{)|(?:\{(?="(?:stats|num[A-Za-z]+)":))/gm;
   const found: Json[] = [];
   for (let match = start.exec(output); match; match = start.exec(output)) {
     const end = objectEnd(output, match.index);
@@ -98,9 +98,14 @@ function parseMocha(output: string): TestResult[] {
   return [...passes.map((entry) => mochaResult(entry, true)), ...failures.map((entry) => mochaResult(entry, false))];
 }
 
+/** An indented "at …" line, where a stack trace starts. */
+const isFrame = (line: string): boolean => line.trimStart() !== line && line.trimStart().startsWith("at ");
+
 function jestFailure(testId: string, details: string): TestResult {
   const clean = details.replace(ANSI, "");
-  const message = clean.split(/\n\s+at /)[0]?.trim() ?? "";
+  const lines = clean.split("\n");
+  const frame = lines.findIndex((line, index) => index > 0 && isFrame(line));
+  const message = lines.slice(0, frame < 0 ? lines.length : frame).join("\n").trim();
   return { testId, passed: false, message, stack: clean };
 }
 
@@ -141,8 +146,35 @@ interface TapPoint {
   hasChildren: boolean;
 }
 
-const TAP_POINT = /^(\s*)(not )?ok\b(?:\s+\d+)?(?:\s+-)?\s*(.*)$/;
-const TAP_DIRECTIVE = /\s+#\s*(skip|todo)\b.*$/i;
+interface PointLine {
+  indent: number;
+  ok: boolean;
+  /** What follows the number and dash: the description and any directive. */
+  rest: string;
+}
+
+/** Cuts an anchored prefix off, if it is there. */
+const without = (text: string, prefix: RegExp): string => text.slice(prefix.exec(text)?.[0].length ?? 0);
+
+/** An "ok" or "not ok" line, or undefined. */
+function pointLine(line: string): PointLine | undefined {
+  const body = line.trimStart();
+  const ok = !body.startsWith("not ");
+  const word = ok ? body : body.slice(4);
+  if (!word.startsWith("ok") || /^\w/.test(word.slice(2))) return undefined;
+  const rest = without(without(word.slice(2), /^\s+\d+/), /^\s+-/).trimStart();
+  return { indent: line.length - body.length, ok, rest };
+}
+
+/** Where a "# skip" or "# todo" directive starts, or -1. */
+function directiveAt(text: string): number {
+  for (let at = text.indexOf("#"); at >= 0; at = text.indexOf("#", at + 1)) {
+    const spaced = at > 0 && text[at - 1]!.trim() === "";
+    if (spaced && /^(?:skip|todo)\b/i.test(text.slice(at + 1).trimStart())) return at;
+  }
+  return -1;
+}
+
 /** Trailing summary comments that tape and node:test print; they are not test names. */
 const TAP_SUMMARY = /^(tests|suites|pass|fail|cancelled|skipped|todo|duration_ms|ok|not ok)\b\s*[\d.]*$/;
 
@@ -188,7 +220,7 @@ class TapReader {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;
       if (line.startsWith("Bail out!")) throw new BadReport(line);
-      const point = TAP_POINT.exec(line);
+      const point = pointLine(line);
       if (point) i += this.add(point, tapDiagnostics(lines, i + 1));
       else this.other(line);
     }
@@ -206,18 +238,17 @@ class TapReader {
   }
 
   /** Records a point and returns how many diagnostic lines it used. */
-  private add(match: RegExpExecArray, diagnostics: string[]): number {
-    const [, space = "", not, rest = ""] = match;
-    const indent = space.length;
-    const description = rest.replace(TAP_DIRECTIVE, "").trim();
+  private add({ indent, ok, rest }: PointLine, diagnostics: string[]): number {
+    const directive = directiveAt(rest);
+    const description = (directive < 0 ? rest : rest.slice(0, directive)).trim();
     while ((this.subtests.at(-1)?.indent ?? -1) >= indent) this.subtests.pop();
     const path = [this.comment, ...this.subtests.map((subtest) => subtest.name), description];
     const children = this.open.filter((point) => point.indent > indent);
     this.open = this.open.filter((point) => point.indent <= indent);
     const point = {
       indent,
-      ok: not === undefined,
-      skipped: TAP_DIRECTIVE.test(rest),
+      ok,
+      skipped: directive >= 0,
       testId: path.filter(Boolean).join(" > "),
       diagnostics,
       hasChildren: children.length > 0,

@@ -73,7 +73,7 @@ test("pushOnce pushes once and never forces", async (t) => {
   await assert.rejects(github.pushOnce({ ...options, branch: "+fix" }), /unsafe branch/);
 
   const diverged = fakes(t, { diverged: true, remote: "b".repeat(40) });
-  await assert.rejects(diverged.github.pushOnce({ ...options, cwd: diverged.dir }), /non-fast-forward/);
+  await assert.rejects(diverged.github.pushOnce({ ...options, cwd: diverged.dir }), /^Error: push of fix failed: git said: rejected: non-fast-forward \(exit 1\)$/);
 });
 
 test("ensurePullRequest looks up by head branch before creating", async (t) => {

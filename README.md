@@ -31,6 +31,10 @@ morning it writes a report from what it stored.
 - **Facts.** `state/<run-id>/facts.db` holds jobs and step results. Every step checks it first, so a thread that
   Omega restarts from the beginning does nothing twice. Git, GitHub and Tirion steps also check the real world,
   for the case where the effect happened but was not recorded.
+- **Earlier nights.** Before the Fixer is called, the fork is searched for the job's branch. If its commits all
+  carry the job's `RangeProof-Job` trailer on top of the current base, that exact head is verified, gated and
+  merged with no Tirion run, and the log and report say it was adopted from an earlier night. Otherwise new work
+  goes to a new branch (`-r2`, `-r3`, …). Nothing is force-pushed.
 - **One at a time.** Jobs run one after another. A merge moves the base, so queued jobs on the old base are
   marked superseded and the new base is probed again.
 - **Code.** `src/night.ts` (the loop), `src/report.ts`, `src/crew/` (the agents and jobs), and the parts they use
@@ -160,8 +164,12 @@ It shows that restarts do not duplicate work. It does not show that the real ser
   parks the job or fails it.
 - Merge needs a gate `OK` for the exact head commit, and the merge is pinned to that commit.
 - Only repositories of `RANGEPROOF_OWNER` are cloned, pushed to or merged in. No force pushes.
-- Package code runs only in the sandbox: network off for tests, `npm install --ignore-scripts`, home hidden,
-  and never inside a git checkout we run git in.
+- Package code runs only in the sandbox: network off for tests, `npm install --ignore-scripts`, only the
+  system folders and Node visible (read-only), no home and no host `/tmp` (`TMPDIR` is private), and never
+  inside a git checkout we run git in.
+- The state and log folders and the targets file must be inside the project or your home folder.
+  `RANGEPROOF_{GIT,GH,CLAUDE,TIRION}_BIN` accept only the program of that name in `/usr/bin`, `/usr/local/bin`,
+  Node's folder, `~/nvm/current/bin` or `~/.local/bin`; test substitutes must be under `state/plug-test/`.
 - Package text is untrusted. The Diagnostician has no tools; its reply must be the agreed JSON.
 - A fix that touches tests, lockfiles, peer ranges or the adapter, or breaks a passing test, is rejected.
 - A crash that stops a whole test file has no per-test report before the fix. Its fix is accepted when a

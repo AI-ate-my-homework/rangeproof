@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { type AgentWorkflowRunStatus, OmegaApp } from "@future-agi/omega-core";
 import { decideThread, type ThreadDecision } from "./decide.ts";
-import { assertSafeId, logStep } from "./log.ts";
+import { assertSafeId, logStep, safeId } from "./log.ts";
+import { allowedPath } from "./paths.ts";
 import type { JobContext } from "./steps.ts";
 import { openJobStore } from "./store/index.ts";
 import { demoWorkflow } from "./workflow.ts";
@@ -63,8 +64,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
   const [jobId] = positionals;
   if (!jobId) throw new Error("usage: node src/runJob.ts <job-id> [--state-dir dir] [--log-dir dir] [--slow-ms ms]");
-  const job = { jobId, stateDir: values["state-dir"], logDir: values["log-dir"] };
-  const result = await runJob(job, { slowMs: slowMsOf(values["slow-ms"]) });
+  const slowMs = slowMsOf(values["slow-ms"]);
+  const job = { jobId: safeId(jobId), stateDir: allowedPath(values["state-dir"]), logDir: allowedPath(values["log-dir"]) };
+  const result = await runJob(job, { slowMs });
   console.log(JSON.stringify(result));
   if (result.status !== "succeeded") process.exitCode = 1;
 }

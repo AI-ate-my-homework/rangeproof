@@ -9,8 +9,9 @@ import { runFix } from "./crew/fix.ts";
 import { type FixInput, runProbe } from "./crew/probe.ts";
 import { type ProbeInput, scout } from "./crew/scout.ts";
 import { queueSweeps, runSweep, type SweepInput } from "./crew/sweep.ts";
-import { assertSafeId } from "./log.ts";
+import { assertSafeId, safeId } from "./log.ts";
 import { acquireLock } from "./lock.ts";
+import { allowedPath, allowedTool } from "./paths.ts";
 import { RetryLater } from "./retry.ts";
 import type { Job } from "./store/facts.ts";
 import { loadTargets } from "./targets.ts";
@@ -172,18 +173,18 @@ async function main(): Promise<void> {
   if (!values["run-id"]) throw new Error("usage: npm run night -- --hours 6.25 --run-id <id>");
   if (!env.RANGEPROOF_OWNER) throw new Error("set RANGEPROOF_OWNER to the account that owns the forks");
   const config: CrewConfig = {
-    runId: values["run-id"],
-    stateDir: resolve(values["state-dir"]),
-    logDir: resolve(values["log-dir"]),
-    targets: loadTargets(values.targets),
+    runId: safeId(values["run-id"]),
+    stateDir: allowedPath(values["state-dir"]),
+    logDir: allowedPath(values["log-dir"]),
+    targets: loadTargets(allowedPath(values.targets)),
     owner: env.RANGEPROOF_OWNER,
     maxRuns: positive("max-runs", values["max-runs"]),
     maxUsd: positive("max-usd", values["max-usd"]),
     reserveUsdPerRun: positive("reserve-usd", values["reserve-usd"]),
-    tirionBin: env.RANGEPROOF_TIRION_BIN,
-    claudeBin: env.RANGEPROOF_CLAUDE_BIN,
-    ghBin: env.RANGEPROOF_GH_BIN,
-    gitBin: env.RANGEPROOF_GIT_BIN,
+    tirionBin: allowedTool("tirion", env.RANGEPROOF_TIRION_BIN),
+    claudeBin: allowedTool("claude", env.RANGEPROOF_CLAUDE_BIN),
+    ghBin: allowedTool("gh", env.RANGEPROOF_GH_BIN),
+    gitBin: allowedTool("git", env.RANGEPROOF_GIT_BIN),
     sonarBaseUrl: env.RANGEPROOF_SONAR_URL ?? "https://sonarcloud.io",
     registryUrl: env.RANGEPROOF_REGISTRY_URL ?? "https://registry.npmjs.org",
     tirionTimeoutSec: 1800,

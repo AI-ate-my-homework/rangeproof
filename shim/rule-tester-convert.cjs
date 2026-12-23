@@ -134,7 +134,7 @@ function convertConfig(config, counts, script) {
   }
   if (!moved) return config;
   language = merge(language, config.languageOptions ?? {});
-  if (script && language.sourceType === undefined) {
+  if (script && typeof language.sourceType === "undefined") {
     language.sourceType = "script";
     count(counts.converted, "sourceTypeScript");
   }

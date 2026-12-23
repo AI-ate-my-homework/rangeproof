@@ -28,8 +28,12 @@ function adapterLines(peer: string, when: string, runs: VersionRun[]): string[] 
   );
 }
 
-/** The models that served every fix run up to this round, as Tirion reported them. */
+/** The models that served every fix run up to this round, as Tirion reported them. Round 0 is adopted work. */
 function author({ facts }: Crew, id: string, round: number): string {
+  if (round === 0) {
+    const sha = facts.get<{ sha: string }>(id, "commit-0")?.sha ?? "unknown";
+    return `Adopted from an earlier night: commit ${sha} was not written in this run, which only verified it again. Its author is not stored in this run.`;
+  }
   const served = [1, 2]
     .slice(0, round)
     .flatMap((n) => facts.get<{ servedModels?: string[] }>(id, `fix-${n}`)?.servedModels ?? []);

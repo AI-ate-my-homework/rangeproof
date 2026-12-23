@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { prepareRun } from "../src/adapter.ts";
 
 const path = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 const ADAPTER = path("../shim/rule-tester-adapter.cjs");
@@ -105,13 +106,18 @@ new RuleTester({ languageOptions: { ecmaVersion: 6 } }).run("loud", rule, {
   assert.deepEqual(counts.converted, {});
 });
 
-test("a loader that reads rule-tester without an encoding, as jest does, still gets the adapter", (t) => {
-  const script = `const fs = require("node:fs");
-const source = fs.readFileSync(require.resolve("eslint/package.json").replace("package.json", "lib/rule-tester/rule-tester.js"));
-globalThis.ran.push(Buffer.isBuffer(source), source.toString().includes("rangeproof-adapter"));`;
-  const { status, stderr, ran } = runTarget(t, "10.0.0", script);
-  assert.equal(status, 0, stderr);
-  assert.deepEqual(ran, [true, true]);
+test("for jest, which compiles modules itself, the copy's rule-tester gets the adapter line once", (t) => {
+  for (const [version, lines] of [["10.0.0", 1], ["8.57.1", 0]] as const) {
+    const tree = mkdtempSync(join(tmpdir(), "adapter-jest-"));
+    t.after(() => rmSync(tree, { recursive: true, force: true }));
+    const tester = join(tree, "node_modules/eslint/lib/rule-tester/rule-tester.js");
+    mkdirSync(join(tree, "node_modules/eslint/lib/rule-tester"), { recursive: true });
+    writeFileSync(join(tree, "node_modules/eslint/package.json"), JSON.stringify({ version }));
+    writeFileSync(tester, "module.exports = class {};");
+    prepareRun(tree, "jest-json", ["jest", "--json"], true);
+    prepareRun(tree, "jest-json", ["jest", "--json"], true);
+    assert.equal(readFileSync(tester, "utf8").split("rangeproof-adapter").length - 1, lines, version);
+  }
 });
 
 test("eslint 8 is never patched", (t) => {

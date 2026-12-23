@@ -6,8 +6,7 @@ import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { processStartTime } from "../src/child.ts";
@@ -19,6 +18,11 @@ type Check = (name: string, ok: boolean, detail?: string) => void;
 const LIMIT_MS = 10 * 60_000;
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+/** The night accepts state, targets and substitute tools only from inside the project. */
+const PLUG_DIR = resolve(root, "state", "plug-test");
+/** Fixed programs, never looked up on PATH. */
+const GIT = ["/usr/bin/git", "/usr/local/bin/git", "/bin/git"].find((path) => existsSync(path)) ?? "/usr/bin/git";
+const NPM = join(dirname(process.execPath), "npm");
 const FORK_URL = "https://github.com/me/rp-fixture.git";
 const FIXED = `const peer = require("rp-peer");\nexports.greet = (name) => (peer.greet || peer.hello)(name);\n`;
 const ORIGINAL = `const peer = require("rp-peer");\nexports.greet = (name) => peer.hello(name);\n`;
@@ -38,7 +42,7 @@ const gitEnv = {
   GIT_COMMITTER_EMAIL: "plug@example.invalid",
 };
 const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...gitEnv } }).trim();
+  execFileSync(GIT, args, { cwd, encoding: "utf8", env: { ...process.env, ...gitEnv } }).trim();
 
 /** A Node script as an executable. `hang()` leaves its pid in a marker and never returns. */
 function fake(dir: string, name: string, body: string): string {
@@ -64,7 +68,7 @@ function fakeTools(dir: string) {
   const gitFake = fake(dir, "git", `
 if (args.includes("get-url")) { console.log(${JSON.stringify(FORK_URL)}); process.exit(0); }
 const real = args.map((arg) => (arg === ${JSON.stringify(FORK_URL)} ? ${JSON.stringify(bare)} : arg));
-const result = cp.spawnSync("git", real, { stdio: "inherit" });
+const result = cp.spawnSync(${JSON.stringify(GIT)}, real, { stdio: "inherit" });
 if (args.includes("push") && result.status === 0 && once("push")) hang("push"); // pushed, but never reported
 else process.exit(result.status ?? 1);
 `);
@@ -102,16 +106,17 @@ console.log(JSON.stringify({ type: "result", is_error: false, result, total_cost
   const gh = fake(dir, "gh", `
 const file = dir + "/gh.json";
 const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : { prs: [], merges: 0 };
-const git = (...a) => cp.execFileSync("git", a, { cwd: ${JSON.stringify(bare)}, encoding: "utf8" }).trim();
+const git = (...a) => cp.execFileSync(${JSON.stringify(GIT)}, a, { cwd: ${JSON.stringify(bare)}, encoding: "utf8" }).trim();
 const flag = (name) => args[args.indexOf(name) + 1];
 const view = (pr) => ({ ...pr, headRefOid: git("rev-parse", "refs/heads/" + pr.headRefName) });
-if (args[0] === "api") state.prs[0].body = args.at(-1).slice("body=".length);
+const numbered = (n) => state.prs.find((pr) => pr.number === Number(n));
+if (args[0] === "api") numbered(args[3].split("/").at(-1)).body = args.at(-1).slice("body=".length);
 if (args[1] === "list") console.log(JSON.stringify(state.prs.map(view)));
-if (args[1] === "view") console.log(JSON.stringify(view(state.prs[0])));
+if (args[1] === "view") console.log(JSON.stringify(view(numbered(args[2]))));
 if (args[1] === "create") state.prs.push({ number: state.prs.length + 1, url: "https://github.invalid/pull/" + (state.prs.length + 1),
   state: "OPEN", body: flag("--body"), headRefName: flag("--head"), baseRefName: flag("--base"), isCrossRepository: false });
 if (args[1] === "merge") {
-  const pr = state.prs[0];
+  const pr = numbered(args[2]);
   const head = view(pr).headRefOid;
   if (pr.state !== "OPEN" || flag("--match-head-commit") !== head) process.exit(1);
   const base = "refs/heads/" + pr.baseRefName;
@@ -164,7 +169,7 @@ function packPeers(dir: string): Map<string, Buffer> {
         "package.json": JSON.stringify({ name: "rp-peer", version }),
         "index.js": `exports.${name} = (who) => "hi " + who;\n`,
       });
-      execFileSync("npm", ["pack", "--silent", "--pack-destination", dir], { cwd: source, stdio: "ignore" });
+      execFileSync(NPM, ["pack", "--silent", "--pack-destination", dir], { cwd: source, stdio: "ignore" });
       return [version!, readFileSync(join(dir, `rp-peer-${version}.tgz`))];
     }),
   );
@@ -187,7 +192,8 @@ function registryServer(dir: string, tarballs: Map<string, Buffer>): Server {
     const host = `http://${request.headers.host}`;
     const versions = Object.fromEntries(
       [...tarballs].map(([version, data]) => {
-        const dist = { tarball: `${host}/rp-peer-${version}.tgz`, shasum: createHash("sha1").update(data).digest("hex") };
+        const integrity = `sha512-${createHash("sha512").update(data).digest("base64")}`;
+        const dist = { tarball: `${host}/rp-peer-${version}.tgz`, integrity };
         return [version, { name: "rp-peer", version, dist }];
       }),
     );
@@ -200,9 +206,10 @@ function sonarServer(dir: string, bare: string, status: "OK" | "ERROR"): Server 
   return createServer((request, response) => {
     // Retries of a timed-out request hang too, so the night cannot pass the gate before the test kills it.
     if (!existsSync(join(dir, "gate.released"))) return void writeFileSync(join(dir, "gate.hung"), "");
-    const head = git(bare, "for-each-ref", "--format=%(objectname)", "refs/heads/rangeproof");
+    const { prs } = JSON.parse(readFileSync(join(dir, "gh.json"), "utf8")) as { prs: { number: number; headRefName: string }[] };
+    const analysed = prs.map((pr) => ({ key: String(pr.number), commit: { sha: git(bare, "rev-parse", pr.headRefName) } }));
     const url = request.url!;
-    let body: object = { pullRequests: [{ key: "1", commit: { sha: head } }] };
+    let body: object = { pullRequests: analysed };
     if (url.startsWith("/api/qualitygates/")) body = { projectStatus: { status, conditions: [] } };
     if (url.startsWith("/api/issues/")) body = { paging: { total: 1 }, issues: [{ key: "i", message: "planted issue" }] };
     response.end(JSON.stringify(body));
@@ -256,7 +263,10 @@ interface Scenario {
 }
 
 async function withCrew(check: Check, scenario: Scenario, body: (crew: Awaited<ReturnType<typeof setup>>) => Promise<void>): Promise<void> {
-  const dir = mkdtempSync(join(tmpdir(), "rangeproof-crew-"));
+  mkdirSync(PLUG_DIR, { recursive: true });
+  const dir = mkdtempSync(join(PLUG_DIR, "work-"));
+  // The fakes are CommonJS scripts without an extension, inside a project that is ESM.
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "commonjs" }));
   const servers: Server[] = [];
   const running: ChildProcess[] = [];
   try {
@@ -287,7 +297,7 @@ function stopHung(dir: string): void {
 }
 
 async function setup(dir: string, scenario: Scenario, servers: Server[], running: ChildProcess[]) {
-  const logDir = join(resolve(root, "state", "plug-test", `crew-${Date.now()}-${process.pid}`), "runs");
+  const logDir = join(PLUG_DIR, `crew-${Date.now()}-${process.pid}`, "runs");
   const state = join(dir, "state");
   const { bare, gitFake, tirion, claude, gh } = fakeTools(dir);
   if (!scenario.kills) for (const marker of ["fix.hung", "push.hung", "gate.released", "sweep.hung"]) writeFileSync(join(dir, marker), "0");
@@ -310,23 +320,25 @@ async function setup(dir: string, scenario: Scenario, servers: Server[], running
   };
   const paths = ["--state-dir", state, "--log-dir", logDir, "--targets", join(dir, "targets.json")];
   // All restarts share one deadline, so it must outlast every one of them on a slow machine.
-  const launch = starter(dir, ["--run-id", "crew-plug", "--hours", "2", "--exit-when-idle", ...paths], env);
-  const start = () => {
-    const night = launch();
+  const start = (runId = "crew-plug") => {
+    const night = starter(dir, ["--run-id", runId, "--hours", "2", "--exit-when-idle", ...paths], env)();
     running.push(night.child);
     return night;
   };
-  const report = () => {
-    const args = [join(root, "src", "report.ts"), "--run-id", "crew-plug", ...paths];
+  const report = (runId = "crew-plug") => {
+    const args = [join(root, "src", "report.ts"), "--run-id", runId, ...paths];
     execFileSync(process.execPath, args, { cwd: root, env, stdio: "pipe" });
-    return readFileSync(join(logDir, "crew-plug-report.md"), "utf8");
+    return readFileSync(join(logDir, `${runId}-report.md`), "utf8");
   };
-  const log = () => lines(join(logDir, "crew-plug.log"));
-  return { dir, bare, state, logDir, start, report, log };
+  const log = (runId = "crew-plug") => lines(join(logDir, `${runId}.log`));
+  /** A later night may find the fork's SonarQube project configured. */
+  const addSonarProject = () =>
+    writeFileSync(join(dir, "targets.json"), JSON.stringify([{ ...target, sonarProjectKey: "me_rp-fixture" }]));
+  return { dir, bare, state, logDir, start, report, log, addSonarProject };
 }
 
-async function finish(check: Check, { start }: Awaited<ReturnType<typeof setup>>, name: string): Promise<void> {
-  const night = start();
+async function finish(check: Check, { start }: Awaited<ReturnType<typeof setup>>, name: string, runId?: string): Promise<void> {
+  const night = start(runId);
   const [code] = await night.closed;
   check(name, code === 0, code === 0 ? "" : night.output().slice(-3000));
 }
@@ -392,10 +404,50 @@ async function noProject(check: Check, crew: Awaited<ReturnType<typeof setup>>):
   check("crew: it is parked as gate not proven", crew.report().includes("gate not proven"));
 }
 
+/** The first night has no SonarQube project, so it leaves its pull request open for the second. */
+async function adoption(check: Check, crew: Awaited<ReturnType<typeof setup>>, broken: boolean): Promise<void> {
+  const { dir, bare } = crew;
+  await finish(check, crew, "crew: the earlier night finishes", "night-1");
+  const branch = git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/rangeproof");
+  if (broken) {
+    // Someone's later commit under the job's trailer undoes the fix, so verification must fail.
+    const clone = join(dir, "tamper");
+    git(dir, "clone", "-q", "--branch", branch, bare, clone);
+    writeFileSync(join(clone, "lib/index.js"), ORIGINAL);
+    const jobId = branch.slice("rangeproof/".length);
+    git(clone, "commit", "-q", "-a", "-m", "undo", "-m", `RangeProof-Job: ${jobId}-r2`);
+    git(clone, "push", "-q", "origin", branch);
+  }
+  const earlier = git(bare, "rev-parse", branch);
+  crew.addSonarProject();
+  await finish(check, crew, "crew: the later night finishes", "night-2");
+
+  const gh = JSON.parse(readFileSync(join(dir, "gh.json"), "utf8")) as { prs: { headRefName: string }[]; merges: number };
+  const launches = lines(join(dir, "tirion.launches")).length;
+  const log = crew.log("night-2").join("\n");
+  const report = crew.report("night-2");
+  check("crew: the later night merges once", gh.merges === 1, `${gh.merges}`);
+  check("crew: the earlier branch is never rewritten", git(bare, "rev-parse", branch) === earlier);
+  if (broken) {
+    const heads = gh.prs.map((pr) => pr.headRefName).join();
+    check("crew: work that fails verification gets one new Tirion run", launches === 2, `${launches}`);
+    check("crew: the new work goes to a new branch", heads === `${branch},${branch}-r2`, heads);
+    check("crew: the report says the earlier work was not used", report.includes("was rejected and not used"));
+    return;
+  }
+  check("crew: adopting needs no new Tirion run and no new pull request", launches === 1 && gh.prs.length === 1, `${launches}`);
+  check("crew: the adoption is logged", log.includes("adopted from an earlier night"));
+  check("crew: the report states the adoption", report.includes("1 adopted from an earlier night, not fixed in this run"));
+}
+
 export async function crewPlugTest(check: Check): Promise<void> {
   console.log("\n--- crew kill test (FAKE tirion, claude, gh, SonarQube, npm registry; local bare git remote) ---");
   await withCrew(check, { kills: true, gate: "OK", sonarProject: true }, (crew) => killTest(check, crew));
   console.log("\n--- crew gate refusals (same FAKES) ---");
   await withCrew(check, { kills: false, gate: "ERROR", sonarProject: true }, (crew) => refusedGate(check, crew));
   await withCrew(check, { kills: false, gate: "OK", sonarProject: false }, (crew) => noProject(check, crew));
+  console.log("\n--- crew adopting an earlier night's pull request (same FAKES) ---");
+  for (const broken of [false, true]) {
+    await withCrew(check, { kills: false, gate: "OK", sonarProject: false }, (crew) => adoption(check, crew, broken));
+  }
 }

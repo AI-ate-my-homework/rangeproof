@@ -64,25 +64,35 @@ function checkedTargetDir(options: SandboxOptions): string {
   return target;
 }
 
-/** /run holds host service sockets (docker, etc.); DNS config sometimes lives there too. */
+/** All of the host that the sandbox sees, read-only. Everything else, temp folders included, is absent. */
+const SYSTEM_FOLDERS = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt"];
+/** Private to one sandbox: they live in its own /run. */
+const SANDBOX_HOME = "/run/rp-home";
+const SANDBOX_TEMP = "/run/rp-tmp";
+const BWRAP = "/usr/bin/bwrap";
+
+/** /run holds host service sockets (docker, etc.), so it is private; DNS config sometimes lives there. */
 function runFolderArgs(network: boolean): string[] {
-  const args = ["--tmpfs", "/run"];
+  const args = ["--tmpfs", "/run", "--dir", SANDBOX_HOME, "--dir", SANDBOX_TEMP];
   if (!network || !existsSync("/etc/resolv.conf")) return args;
   const resolver = realpathSync("/etc/resolv.conf");
-  return contains("/run", resolver) ? [...args, "--ro-bind", resolver, resolver] : args;
+  const bound = SYSTEM_FOLDERS.some((folder) => contains(folder, resolver));
+  return bound ? args : [...args, "--ro-bind", resolver, resolver];
 }
 
 function bwrapArgs(target: string, command: string[], network: boolean, extra: Record<string, string>): string[] {
   const nodeRoot = dirname(dirname(realpathSync(process.execPath)));
   const hidden = hiddenFolders();
   if (hidden.some((folder) => contains(nodeRoot, folder))) throw new Error(`Node folder ${nodeRoot} would expose the home`);
-  const env = { ...extra, PATH: `${join(nodeRoot, "bin")}:/usr/bin:/bin`, HOME: "/tmp/h", CI: "1" };
+  const path = `${join(nodeRoot, "bin")}:/usr/bin:/bin`;
+  const env = { ...extra, PATH: path, HOME: SANDBOX_HOME, TMPDIR: SANDBOX_TEMP, CI: "1" };
   return [
-    ...["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--dir", "/tmp/h"],
+    ...SYSTEM_FOLDERS.flatMap((folder) => ["--ro-bind-try", folder, folder]),
+    ...["--dev", "/dev", "--proc", "/proc"],
     ...runFolderArgs(network),
     ...hidden.flatMap((folder) => ["--tmpfs", folder]),
     // Bound after the tmpfs mounts, which would otherwise hide them.
-    ...["--ro-bind", nodeRoot, nodeRoot, "--bind", target, target, "--chdir", target],
+    ...["--ro-bind", nodeRoot, nodeRoot, "--bind", target, target, "--remount-ro", "/", "--chdir", target],
     ...["--unshare-pid", network ? "--share-net" : "--unshare-net", "--die-with-parent", "--new-session"],
     "--clearenv",
     ...Object.entries(env).flatMap(([name, value]) => ["--setenv", name, value]),
@@ -100,7 +110,7 @@ function reportedExitCode(status: string): number | undefined {
 function spawnSandbox(args: string[], options: SandboxOptions): Promise<SandboxResult> {
   const stdout = openSync(options.stdoutFile, "w");
   const stderr = openSync(options.stderrFile, "w");
-  const child = spawn("bwrap", args, { detached: true, env: { PATH: "/usr/bin:/bin" }, stdio: ["ignore", stdout, stderr, "pipe"] });
+  const child = spawn(BWRAP, args, { detached: true, env: { PATH: "/usr/bin:/bin" }, stdio: ["ignore", stdout, stderr, "pipe"] });
   closeSync(stdout);
   closeSync(stderr);
   let status = "";

@@ -2,6 +2,22 @@
 
 A night crew that tests npm packages on a newer major of a peer dependency, and fixes what that breaks.
 
+## The real run
+
+On 23 December 2026 the crew ran for **6 h 15 min untouched** (09:00:14 to 15:15:14 UTC) with no restart, on ten real
+ESLint plugins. The untouched [log](runs/night-1.log) and the [report it wrote](runs/night-1-report.md) are in this repository.
+
+- **6 fixes merged** into our forks, each after SonarQube Cloud passed that exact commit. **2 were held back**: one fork
+  had SonarQube's automatic analysis switched off, and in one Tirion asked for a permission it does not have at night.
+- [`eslint-plugin-es`](https://github.com/AI-ate-my-homework/eslint-plugin-es/pull/1) went from 1,760 failing tests on
+  ESLint 10 to 33. SonarQube refused the first fix (4.3% duplicated lines, limit 3%); Tirion's second one passed.
+- **1,318 version checks**: 923 passed, 395 did not. Four plugins passed on every release tested. Merged does not
+  mean finished: `es`, `cucumber`, `typescript-sort-keys` and `inclusive-language` still have failing tests.
+- **The work took about 3 h 35 min.** Then the queue was empty, and the crew stood by, checking for new work every
+  10 minutes. The log says so.
+
+An earlier start the same day was stopped after a few minutes to fix a test-reporter bug, and is not part of this run.
+
 ## What it does
 
 For each target package it runs the package's own tests on the baseline versions of one peer (say eslint 9)
@@ -186,9 +202,8 @@ It shows that restarts do not duplicate work. It does not show that the real ser
 
 ## Honest limits
 
-- **The real services have not been run end to end.** The crew has only met the fakes above. In particular the
-  `claude` provider follows `claude --help` and the CLI's JSON result shape, but has not made a live call. If
-  the shape differs, or the CLI reports a second model in `modelUsage`, diagnoses are refused.
+- **One real run is not proof of every case.** The run above used the real Tirion, `claude`, GitHub, npm and SonarQube
+  Cloud. It had no crash, so its log shows no recovery. Killing and restarting a real crew was tested separately.
 - Tirion's built-in Vortex checks are not available to participants, so the gate reads SonarQube Cloud directly.
 - Tirion is confined by its own `workspace` access mode, not by our sandbox.
 - Only failures recognised as removed or renamed APIs, with a stack frame in the package, are attributed to the
@@ -205,4 +220,4 @@ It shows that restarts do not duplicate work. It does not show that the real ser
 ## Tools used
 
 - **Tirion** (main tool, Sonnet 5.6).
-- **Claude Code** (planning, review, prompts).
+- **Claude Code** (planning, review, prompts, running the crew's setup, parts of this README, and the demo film).

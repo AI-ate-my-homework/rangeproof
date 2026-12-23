@@ -1,5 +1,6 @@
 // A sweep job: every stable minor release of the peer on the fork's base, one durable step per release,
-// newest first. It runs only when no probe or fix is waiting.
+// newest first. It runs only when no probe or fix is waiting. A patch sweep is the same job over every
+// other stable release, and runs only when no minor sweep is waiting either.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AdapterReading } from "../adapter.ts";
@@ -11,13 +12,15 @@ import { type Crew, targetOf } from "./context.ts";
 import type { GridFact } from "./probe.ts";
 import { copyTree, ensureSnapshot, forkHead, listSourceFiles } from "./repo.ts";
 import { describeRun, install, testInstalled } from "./runner.ts";
-import { minorReleases, type ProbeInput, type Release } from "./scout.ts";
+import { minorReleases, newestFirst, type ProbeInput, type Release, stableReleases } from "./scout.ts";
 import { runThread, type Step, type StepValue } from "./steps.ts";
 
 export interface SweepInput {
   base: string;
   /** Newest first; fixed when the job is queued, so a restart tests the same list. */
   releases: Release[];
+  /** Set on a patch sweep: the finished minor sweep of the same base. */
+  first?: string;
 }
 
 export type SweepStatus = "pass" | "fail" | "tooling" | "install-failure";
@@ -175,6 +178,22 @@ export function isolatedFails(statuses: SweepStatus[]): number[] {
   });
 }
 
+/**
+ * This job's releases that failed while every neighbour passed. A patch sweep's neighbours include what
+ * the first pass tested, since its own list has holes where those releases are.
+ */
+function suspects(crew: Crew, job: Job<SweepInput>): Release[] {
+  const { first } = job.input;
+  const entries = (id: string, releases: Release[]) => releases.map((release) => ({ id, release }));
+  const all = [
+    ...(first ? entries(first, crew.facts.job<SweepInput>(first)!.input.releases) : []),
+    ...entries(job.id, job.input.releases),
+  ];
+  if (first) all.sort((a, b) => newestFirst(a.release.version, b.release.version));
+  const statuses = all.map(({ id, release }) => sweptResult(crew, id, release.version)!.first.status);
+  return isolatedFails(statuses).map((index) => all[index]!).filter((entry) => entry.id === job.id).map((entry) => entry.release);
+}
+
 /** A finding with a source cause is probed by itself, which queues the fix job. */
 function queueProbe(crew: Crew, job: Job<SweepInput>, version: string): void {
   const { base } = job.input;
@@ -198,8 +217,7 @@ function pendingStep(crew: Crew, job: Job<SweepInput>, runner: SweepRunner): Ste
   const { releases } = job.input;
   const untested = releases.find((release) => !done(stepName(release.version)));
   if (untested) return step(stepName(untested.version), () => testRelease(crew, job, runner, untested));
-  const statuses = releases.map((release) => sweptResult(crew, job.id, release.version)!.first.status);
-  const suspect = isolatedFails(statuses).map((index) => releases[index]!).find((release) => !done(rerunName(release.version)));
+  const suspect = suspects(crew, job).find((release) => !done(rerunName(release.version)));
   return suspect && step(rerunName(suspect.version), () => rerunStep(crew, job, runner, suspect));
 }
 
@@ -215,28 +233,51 @@ export async function runSweep(crew: Crew, job: Job<SweepInput>, runner: SweepRu
   if (!pendingStep(crew, job, runner)) crew.facts.end(job.id, "done", "swept");
 }
 
+type Pass = "sweep" | "patch";
+
+const sweepId = (pass: Pass, target: Target, base: string) => `${pass}-${target.name}-${base.slice(0, 8)}`;
+const oldestMajor = (target: Target) => Math.min(...target.baselineVersions.map((version) => Number(/\d+/.exec(version)?.[0])));
+
+function addSweep(crew: Crew, pass: Pass, target: Target, input: SweepInput): void {
+  const id = sweepId(pass, target, input.base);
+  if (crew.facts.add({ id, kind: pass, target: target.name, input })) {
+    crew.log("scout", id, `queued ${input.releases.length} release(s) of ${target.peerName} on base ${input.base}`);
+  }
+}
+
 async function queueSweep(crew: Crew, target: Target): Promise<void> {
   const base = await forkHead(crew, target);
-  const id = `sweep-${target.name}-${base.slice(0, 8)}`;
-  if (crew.facts.job(id)) return;
-  const from = Math.min(...target.baselineVersions.map((version) => Number(/\d+/.exec(version)?.[0])));
-  const releases = await minorReleases(crew.config.registryUrl, target.peerName, from);
-  const input: SweepInput = { base, releases };
-  if (crew.facts.add({ id, kind: "sweep", target: target.name, input })) {
-    crew.log("scout", id, `queued ${releases.length} release(s) of ${target.peerName} on base ${base}`);
+  if (crew.facts.job(sweepId("sweep", target, base))) return;
+  const releases = await minorReleases(crew.config.registryUrl, target.peerName, oldestMajor(target));
+  addSweep(crew, "sweep", target, { base, releases });
+}
+
+/** Only after a finished first pass: every stable release that pass did not list. */
+async function queuePatchSweep(crew: Crew, target: Target): Promise<void> {
+  const base = await forkHead(crew, target);
+  const first = crew.facts.job<SweepInput>(sweepId("sweep", target, base));
+  if (first?.status !== "done" || crew.facts.job(sweepId("patch", target, base))) return;
+  const listed = new Set(first.input.releases.map((release) => release.version));
+  const all = await stableReleases(crew.config.registryUrl, target.peerName, oldestMajor(target));
+  const releases = all.filter((release) => !listed.has(release.version));
+  if (releases.length > 0) addSweep(crew, "patch", target, { base, releases, first: first.id });
+}
+
+async function forEachTarget(crew: Crew, pass: Pass, queue: typeof queueSweep): Promise<void> {
+  for (const target of crew.config.targets) {
+    try {
+      await queue(crew, target);
+      crew.facts.set(pass, target.name, { error: null });
+    } catch (error) {
+      const message = (error as Error).message;
+      crew.facts.set(pass, target.name, { error: message });
+      crew.log("scout", target.name, `${pass} not queued, unknown: ${message}`);
+    }
   }
 }
 
 /** One sweep per target and base. Call when no probe or fix is queued. */
-export async function queueSweeps(crew: Crew): Promise<void> {
-  for (const target of crew.config.targets) {
-    try {
-      await queueSweep(crew, target);
-      crew.facts.set("sweep", target.name, { error: null });
-    } catch (error) {
-      const message = (error as Error).message;
-      crew.facts.set("sweep", target.name, { error: message });
-      crew.log("scout", target.name, `sweep not queued, unknown: ${message}`);
-    }
-  }
-}
+export const queueSweeps = (crew: Crew): Promise<void> => forEachTarget(crew, "sweep", queueSweep);
+
+/** One patch sweep per target and base. Call when nothing at all is queued. */
+export const queuePatchSweeps = (crew: Crew): Promise<void> => forEachTarget(crew, "patch", queuePatchSweep);

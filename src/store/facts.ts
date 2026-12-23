@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export type JobKind = "probe" | "fix" | "sweep";
+export type JobKind = "probe" | "fix" | "sweep" | "patch";
 export type JobStatus = "queued" | "done" | "merged" | "skipped" | "parked" | "superseded";
 
 export interface Job<T = unknown> {
@@ -27,8 +27,8 @@ CREATE TABLE IF NOT EXISTS facts (job TEXT NOT NULL, key TEXT NOT NULL, value TE
 
 type Row = Record<string, unknown>;
 
-/** Probes find the work, fixes do it, and sweep steps fill the time that is left. */
-const RANK: Record<JobKind, number> = { probe: 0, fix: 1, sweep: 2 };
+/** Probes find the work, fixes do it, sweep steps fill the time that is left, and patch sweeps come last. */
+const RANK: Record<JobKind, number> = { probe: 0, fix: 1, sweep: 2, patch: 3 };
 
 const sizeOf = (job: Job): number => (job.input as { size?: number }).size ?? 0;
 

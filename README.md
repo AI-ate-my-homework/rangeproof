@@ -68,8 +68,12 @@ first.
   change.
 - A release that fails while its neighbours pass is run once more. Still failing, it is a finding, and with a
   source cause it is probed by itself, which queues the fix job. Passing, it is reported as flaky.
-- The report gives the declared range, the proven range (longest unbroken run of passing releases), the gaps and
-  the counts. A new peer range is only ever suggested, for a human.
+- When no minor sweep is queued either, one lower-priority **patch sweep** per target and base tests every other
+  stable release, newest first, by the same rules. Only a finished first pass gets one. While only patch sweeps
+  are left, the Scout still looks every 10 minutes.
+- The report gives the declared range, the proven range (longest unbroken run of passing releases over both
+  passes), the gaps and the counts of each pass. A patch release not yet reached neither extends nor breaks that
+  run, and is listed as untested. A new peer range is only ever suggested, for a human.
 - **Until a fix is merged, the sweep runs on the base branch as it is**, without that fix. The report names the
   base commit. When the base moves, the sweep starts over on the new one.
 
@@ -190,8 +194,9 @@ It shows that restarts do not duplicate work. It does not show that the real ser
 - Only failures recognised as removed or renamed APIs, with a stack frame in the package, are attributed to the
   source. Others are reported, not fixed.
 - One rerun removes some flaky tests, not all. A sweep reruns only releases that fail alone.
-- A sweep tests one patch per minor, and only releases between those listed are assumed, never claimed.
-- A full sweep of ten targets is several hundred installs; a night may end with releases untested.
+- The first pass tests one patch per minor. Releases the patch sweep has not reached are untested, never claimed.
+- A full sweep of ten targets is several hundred installs, the patch sweep many more; a night may end with
+  releases untested.
 - A Tirion run killed midway and relaunched counts once against the run cap, though the report counts both launches.
 - A job already running when time is up is finished, so a night can end late.
 - If `git` itself is killed (not just the night), a leftover `index.lock` will fail that job until removed.

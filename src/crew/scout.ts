@@ -50,20 +50,30 @@ const STABLE = /^(\d+)\.(\d+)\.(\d+)$/;
 const parts = (version: string): number[] => STABLE.exec(version)!.slice(1).map(Number);
 const compare = (a: number[], b: number[]): number => a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]!;
 
-/** The latest patch of every stable minor from `from`.0 up to the newest release, newest first. */
-export async function minorReleases(registryUrl: string, name: string, from: number): Promise<Release[]> {
+/** Sorts stable x.y.z versions newest first. */
+export const newestFirst = (a: string, b: string): number => compare(parts(b), parts(a));
+
+/** Every stable release from `from`.0 up to the newest release, newest first; throws if there is none. */
+export async function stableReleases(registryUrl: string, name: string, from: number): Promise<Release[]> {
   const document = await packument(registryUrl, name);
   const newest = latestOf(document, name).split("-")[0]!;
   const stable = Object.keys(document.versions ?? {})
     .filter((version) => STABLE.test(version) && parts(version)[0]! >= from && compare(parts(version), parts(newest)) <= 0)
-    .sort((a, b) => compare(parts(b), parts(a)));
-  const minors = new Map<string, Release>();
-  for (const version of stable) {
-    const minor = parts(version).slice(0, 2).join(".");
+    .sort(newestFirst);
+  if (stable.length === 0) throw new Error(`registry lists no stable release of ${name} from ${from}.0`);
+  return stable.map((version) => {
     const node = document.versions![version]!.engines?.node;
-    if (!minors.has(minor)) minors.set(minor, { version, ...(typeof node === "string" ? { node } : {}) });
+    return { version, ...(typeof node === "string" ? { node } : {}) };
+  });
+}
+
+/** The latest patch of every stable minor from `from`.0 up to the newest release, newest first. */
+export async function minorReleases(registryUrl: string, name: string, from: number): Promise<Release[]> {
+  const minors = new Map<string, Release>();
+  for (const release of await stableReleases(registryUrl, name, from)) {
+    const minor = parts(release.version).slice(0, 2).join(".");
+    if (!minors.has(minor)) minors.set(minor, release);
   }
-  if (minors.size === 0) throw new Error(`registry lists no stable release of ${name} from ${from}.0`);
   return [...minors.values()];
 }
 

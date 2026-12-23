@@ -8,13 +8,13 @@ import { type Crew, type CrewConfig, openCrew } from "./crew/context.ts";
 import { runFix } from "./crew/fix.ts";
 import { type FixInput, runProbe } from "./crew/probe.ts";
 import { type ProbeInput, scout } from "./crew/scout.ts";
-import { queueSweeps, runSweep, type SweepInput } from "./crew/sweep.ts";
+import { queuePatchSweeps, queueSweeps, runSweep, type SweepInput } from "./crew/sweep.ts";
 import { assertSafeId, safeId } from "./log.ts";
 import { acquireLock } from "./lock.ts";
 import { allowedPath, allowedTool } from "./paths.ts";
 import { RetryLater } from "./retry.ts";
 import type { Job } from "./store/facts.ts";
-import { loadTargets } from "./targets.ts";
+import { loadTargets, type Target } from "./targets.ts";
 
 export interface NightOptions {
   hours: number;
@@ -28,17 +28,31 @@ const MAX_ERRORS = 3;
 const MAX_DELAY_MS = 30 * 60_000;
 
 function runJob(crew: Crew, job: Job): Promise<void> {
-  if (job.kind === "sweep") return runSweep(crew, job as Job<SweepInput>);
+  if (job.kind === "sweep" || job.kind === "patch") return runSweep(crew, job as Job<SweepInput>);
   return job.kind === "probe" ? runProbe(crew, job as Job<ProbeInput>) : runFix(crew, job as Job<FixInput>);
 }
 
-/** The next job; an empty queue asks the Scout, and only then for range sweeps. */
-async function nextJob(crew: Crew): Promise<Job | undefined> {
-  const queued = crew.facts.next();
-  if (queued) return queued;
-  await scout(crew);
-  if (!crew.facts.next()) await queueSweeps(crew);
-  return crew.facts.next();
+/** The next job that is not a patch sweep. */
+function pressing(crew: Crew): Job | undefined {
+  const job = crew.facts.next();
+  return job?.kind === "patch" ? undefined : job;
+}
+
+/**
+ * The next job. With only patch sweeps left, or nothing, it asks the Scout, then for range sweeps, and
+ * last for patch sweeps. Patch sweeps can fill a night, so while they do it still looks every `everyMs`.
+ */
+function jobSource(crew: Crew, everyMs: number) {
+  let lookedAt = 0;
+  return async (): Promise<Job | undefined> => {
+    const queued = crew.facts.next();
+    if (queued && (queued.kind !== "patch" || Date.now() - lookedAt < everyMs)) return queued;
+    lookedAt = Date.now();
+    await scout(crew);
+    if (!pressing(crew)) await queueSweeps(crew);
+    if (!crew.facts.next()) await queuePatchSweeps(crew);
+    return crew.facts.next();
+  };
 }
 
 /** Runs one job and returns how long to wait before the next; a failure never leaves this function. */
@@ -66,9 +80,10 @@ async function work(crew: Crew, job: Job, retryDelayMs: number): Promise<number>
 async function loop(crew: Crew, options: NightOptions, deadline: number, stop: AbortSignal): Promise<string> {
   const pause = (ms: number) => sleep(Math.max(Math.min(ms, deadline - Date.now()), 0), undefined, { signal: stop });
   await scout(crew);
+  const nextJob = jobSource(crew, options.idleMs);
   while (Date.now() < deadline) {
     stop.throwIfAborted();
-    const job = await nextJob(crew);
+    const job = await nextJob();
     if (job) {
       await pause(await work(crew, job, options.retryDelayMs));
     } else {
@@ -104,6 +119,13 @@ function status(crew: Crew): string {
   return `jobs ${jobs.length - queued.length}/${jobs.length} done, now ${crew.facts.next()?.id ?? "idle"}, tirion ${spent.runs} run(s) ~$${spent.usd.toFixed(2)}`;
 }
 
+/** The report speaks of this run's targets only, so they are stored; a resume keeps the earlier ones. */
+function recordTargets({ facts, config }: Crew): void {
+  const earlier = facts.get<Target[]>("night", "targets") ?? [];
+  const all = new Map([...earlier, ...config.targets].map((target) => [target.name, target]));
+  facts.set("night", "targets", [...all.values()]);
+}
+
 /** Returns false when another night holds the lock. */
 export async function runNight(config: CrewConfig, options: NightOptions): Promise<boolean> {
   assertSafeId(config.runId);
@@ -127,6 +149,7 @@ export async function runNight(config: CrewConfig, options: NightOptions): Promi
     const deadline = crew.facts.get<number>("night", "deadline") ?? Date.now() + options.hours * 3_600_000;
     crew.facts.set("night", "deadline", deadline);
     crew.facts.set("night", "overrides", overrides(config));
+    recordTargets(crew);
     crew.log("night", "-", opening(crew));
     console.log(`night ${config.runId}: until ${new Date(deadline).toISOString()}; ${status(crew)}`);
     const reason = await loop(crew, options, deadline, stop.signal).catch((error: unknown) => {

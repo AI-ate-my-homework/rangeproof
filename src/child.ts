@@ -1,9 +1,17 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export interface ChildRecord {
   pid: number;
   startTime: string;
+  /** The child leads its own process group, which is stopped with it. */
+  group?: boolean;
+}
+
+/** Atomically saves a child record so a restarted parent can find and stop the child. */
+export function saveChild(path: string, record: ChildRecord): void {
+  writeFileSync(`${path}.tmp`, JSON.stringify(record));
+  renameSync(`${path}.tmp`, path);
 }
 
 /** Kernel start time of a live process (Linux only); undefined if gone or a zombie. */
@@ -22,11 +30,11 @@ export function processStartTime(pid: number): string | undefined {
   return fields[0] === "Z" ? undefined : fields[19];
 }
 
-/** SIGKILLs the recorded child only if both pid and start time still match. */
+/** SIGKILLs the recorded child (or its group) only if both pid and start time still match. */
 export async function stopLeftover(record: ChildRecord): Promise<boolean> {
   if (processStartTime(record.pid) !== record.startTime) return false;
   try {
-    process.kill(record.pid, "SIGKILL");
+    process.kill(record.group ? -record.pid : record.pid, "SIGKILL");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
     throw error;
